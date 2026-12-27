@@ -9,6 +9,7 @@ export interface ChainStep {
   /** What a remembered pick is saved under; missing when the question named the plugin. */
   key?: string;
   purpose: string;
+  category: Category;
   plugin: Plugin;
   /** What else could do the step, best first: PluginFinder's own pick leads, whatever `plugin` is. */
   options: Plugin[];
@@ -144,7 +145,7 @@ export function buildChain(question: string, plugins: Plugin[], picks: Picks = {
     if (picked && !options.includes(picked)) options.push(picked);
     const plugin = picked ?? options[0]!;
     used.add(plugin.id);
-    steps.push({ key, purpose: step.purpose, plugin, options });
+    steps.push({ key, purpose: step.purpose, category: step.category, plugin, options });
   }
   return { title: recipe.title, steps, missing };
 }

@@ -1,19 +1,24 @@
 // Against a running LUNA with a session open: npm run test:live. Works only on tracks and a bus it
 // makes and deletes again; their steps stay in the session's undo history, so use a throwaway session.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { answer, hasApollo, insert, pluginIn, readCatalog, step, swap, swapOptions, type Channel } from '../../src/luna';
+import { sendsTo } from '../../src/channel';
+import { SEND_LEVEL, answer, hasApollo, insert, pluginIn, readCatalog, step, swap, swapOptions, wetControl, type Channel } from '../../src/luna';
 
 declare const process: { env: Record<string, string | undefined> };
 
 describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', { timeout: 120_000 }, () => {
   let luna: Luna.Client;
   let session: Luna.Session;
-  const made: { tracks: string[]; bus?: Luna.Bus } = { tracks: [] };
+  const made: { tracks: string[]; buses: Channel[] } = { tracks: [], buses: [] };
   const notes: string[] = [];
   const loaded = (c: Channel) => c.effectSlots.map((s) => s.pluginId.value || null).filter(Boolean);
-  const entries = async (): Promise<string[]> => {
-    await new Promise((r) => setTimeout(r, 600)); // LUNA records a step shortly after the edit
-    return session.undoHistory.items.map((e) => e.name.value ?? '');
+  /** Starts counting undo steps. By id: LUNA keeps the last 64, so their number stops growing. */
+  const stepsFrom = (): (() => Promise<string[]>) => {
+    const before = new Set(session.undoHistory.items.map((e) => e.id));
+    return async () => {
+      await new Promise((r) => setTimeout(r, 600)); // LUNA records a step shortly after the edit
+      return session.undoHistory.items.filter((e) => !before.has(e.id)).map((e) => e.name.value ?? '');
+    };
   };
 
   beforeAll(async () => {
@@ -26,7 +31,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
   afterAll(async () => {
     if (notes.length) console.log(notes.join('\n'));
     if (made.tracks.length) await session.deleteTracks(made.tracks);
-    await made.bus?.delete();
+    for (const bus of made.buses) if (session.buses.byId(bus.id)) await (bus as Luna.Bus).delete();
     await luna.close();
   });
 
@@ -38,10 +43,11 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     const picks = items.map((i) => i.plugin);
     console.log(channel.name.value, '|', plugins.length, 'plugins,', unauthorized.length, 'unlicensed |', picks.map((p) => `${p.name} <${p.id}>`).join(', '), '| missing', missing);
     expect(picks.length).toBeGreaterThan(1);
-    const before = await entries();
-    await insert(session, channel, picks, `Insert ${title!.toLowerCase()}`);
+    await new Promise((r) => setTimeout(r, 600));
+    const steps = stepsFrom();
+    await insert(luna, session, channel, picks.map((plugin) => ({ plugin })), `Insert ${title!.toLowerCase()}`);
     expect(loaded(channel)).toEqual(picks.map((p) => p.id));
-    expect((await entries()).slice(before.length)).toEqual([`Insert ${title!.toLowerCase()}`]);
+    expect(await steps()).toEqual([`Insert ${title!.toLowerCase()}`]);
     await session.undo();
     await Luna.settle(() => loaded(channel).length === 0, 'one undo empties the inserts');
   }
@@ -53,8 +59,8 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
   });
 
   it('inserts a chain on a bus, undone in one step', async () => {
-    made.bus = await session.newBus({ name: 'PF test bus' });
-    await chainAndUndo(made.bus, 'drum bus chain');
+    made.buses.push(await session.newBus({ name: 'PF test bus' }));
+    await chainAndUndo(made.buses[0]!, 'drum bus chain');
   });
 
   // One insert and one undo only: doing that over and over with UAD-2 plugins crashed LUNA 3.1.4.
@@ -64,7 +70,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     made.tracks.push(track!.id);
     const uad2 = (await readCatalog(luna, session, track, true)).plugins.filter((p) => p.platform === 'uad');
     const pick = answer(process.env.UAD2_ASK ?? 'plate reverb', uad2).items[0]!.plugin;
-    await insert(session, track!, [pick], `Insert ${pick.name}`);
+    await insert(luna, session, track!, [{ plugin: pick }], `Insert ${pick.name}`);
     notes.push(`${pick.name}: ${track!.effectSlots[0]!.pluginError.value ?? 'loaded'}`);
     expect(loaded(track!)).toEqual([pick.id]); // still there, to start its demo from
     await new Promise((r) => setTimeout(r, 3000));
@@ -79,20 +85,21 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     await track!.effects.membersReady();
     const { plugins } = await readCatalog(luna, session, track, false);
     const { items } = answer('vocal chain', plugins);
-    const slots = await insert(session, track!, items.map((i) => i.plugin), 'Insert vocal chain');
+    const { placed: slots } = await insert(luna, session, track!, items, 'Insert vocal chain');
     const at = items.findIndex((i) => i.options.length > 1);
-    const placed = { ...items[at]!, channel: track!, slot: slots[at]! };
+    const placed = { ...items[at]!, ...slots[at]! };
     const from = pluginIn(placed)!;
     const to = step(swapOptions(placed), from, 1);
-    const before = await entries();
+    await new Promise((r) => setTimeout(r, 600));
+    const steps = stepsFrom();
     await swap(session, placed, to);
     expect(loaded(track!)).toEqual(items.map((i, n) => (n === at ? to.id : i.plugin.id)));
-    expect((await entries()).slice(before.length)).toEqual([`Swap ${from.name} for ${to.name}`]);
+    expect(await steps()).toEqual([`Swap ${from.name} for ${to.name}`]);
     await session.undo();
     await Luna.settle(() => pluginIn(placed) === from, 'one undo brings the first plugin back');
   });
 
-  it('inserts one plugin after the last one, and refuses a chain without room', async () => {
+  it('puts plugins where they belong, making room, and says when there is none', async () => {
     const [track] = await session.newTrack({ name: 'PF test full', stemFormat: 'stereo' });
     made.tracks.push(track!.id);
     await track!.effects.load();
@@ -100,11 +107,46 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     const { plugins } = await readCatalog(luna, session, track, false);
     const pick = answer('plate reverb', plugins).items[0]!.plugin;
     await track!.insert(pick.id, { slot: track!.effectSlots[5]!.id });
-    await insert(session, track!, [pick], `Insert ${pick.name}`);
+    await insert(luna, session, track!, [{ plugin: pick }], `Insert ${pick.name}`);
     expect(track!.effectSlots[6]!.pluginId.value).toBe(pick.id);
-    const before = loaded(track!);
-    const chain = answer('vocal chain', plugins).items.map((i) => i.plugin);
-    await expect(insert(session, track!, chain, 'x')).rejects.toThrow(/1 effect slot is free/);
-    expect(loaded(track!)).toEqual(before);
+    const eq = answer('surgical eq', plugins).items[0]!.plugin;
+    for (let n = 0; n < 5; n++) await track!.insert(eq.id, { slot: `effect_${n}` });
+    await new Promise((r) => setTimeout(r, 600));
+    const steps = stepsFrom();
+    const { moved } = await insert(luna, session, track!, [{ plugin: eq }], 'Insert before the reverbs');
+    expect(moved.size).toBe(2); // no gap is left, so both reverbs go down one
+    expect(loaded(track!)).toEqual([...Array(6).fill(eq.id), pick.id, pick.id]);
+    expect(await steps()).toEqual(['Insert before the reverbs']);
+    await expect(insert(luna, session, track!, [{ plugin: eq }], 'x')).rejects.toThrow('no effect slots are free');
+  });
+
+  it('puts a reverb on a send, wet only, and shares its bus with the next track', async () => {
+    const tracks = [];
+    for (const name of ['PF test send 1', 'PF test send 2']) {
+      const [track] = await session.newTrack({ name, stemFormat: 'stereo' });
+      made.tracks.push(track!.id);
+      tracks.push(track!);
+    }
+    const { plugins } = await readCatalog(luna, session, tracks[0]!, false);
+    const pick = answer('plate reverb', plugins).items[0]!.plugin;
+    const buses = (): string[] => session.buses.items.map((b) => b.id);
+    const before = buses();
+    const send = (track: Luna.Track) => insert(luna, session, track, [{ plugin: pick, category: 'reverb', isOnSend: true }], 'Insert reverb');
+    await new Promise((r) => setTimeout(r, 600));
+    const steps = stepsFrom();
+    const first = await send(tracks[0]!); // LUNA names a step that makes a bus itself
+    const { channel: bus, slot } = first.placed[0]!;
+    made.buses.push(bus);
+    expect(await steps()).toEqual(['New Bus', 'Set to wet only'].slice(0, first.undoSteps));
+    expect(first.notWet).toEqual([]);
+    expect(slot.params[wetControl(slot.params.map((p) => ({ name: p.name.value })))]!.normalized.value).toBe(1);
+    const output = tracks[0]!.outputs.byId('send_0')!;
+    await output.controls.load();
+    expect(output.gain.real.value).toBeCloseTo(SEND_LEVEL, 1);
+    const second = await send(tracks[1]!);
+    expect([second.placed[0]!.isShared, second.placed[0]!.channel === bus, second.undoSteps]).toEqual([true, true, 1]);
+    expect(sendsTo(tracks[1]!, bus as Luna.Bus)).toBe(true);
+    for (let i = 0; i < 1 + first.undoSteps; i++) await session.undo();
+    await Luna.settle(() => buses().join() === before.join(), 'undo takes the bus away');
   });
 });

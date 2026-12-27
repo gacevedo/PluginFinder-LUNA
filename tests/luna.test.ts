@@ -1,6 +1,8 @@
 // The LUNA side against Luna.MockEngine: which plugins are offered, and how picks are inserted.
 import { describe, expect, it } from 'vitest';
-import { answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, slotsAfterInserts, step, stripVendor, swap, swapDelay, swapOptions, Uad2Off, type Placed } from '../src/luna';
+import { sendsOf, sendsTo, stepsDone } from '../src/channel';
+import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, step, swap, swapDelay, swapOptions, Uad2Off, wetControl, type Placed } from '../src/luna';
+import { stripVendor } from '../src/names';
 import { forgetPicks, pluginKey, readPicks, savePicks } from '../src/memory';
 
 async function connected() {
@@ -59,7 +61,7 @@ describe('PluginFinder in LUNA', () => {
     const { title, items } = answer('vocal chain', plugins);
     expect(title).toBe('Vocal chain');
     const picks = items.map((i) => i.plugin);
-    await insert(session, track, picks, 'Insert vocal chain');
+    await insert(luna, session, track, picks.map((plugin) => ({ plugin })), 'Insert vocal chain');
     await engine.settled();
     expect(loaded(track).slice(0, 6)).toEqual([
       'com.FabF.au.aumf_FQ4p', 'com.universal_audio_inc.vst.40AU', 'com.FabF.au.aumf_FPds', 'uaudio_studer_a800', 'uaudio_pure_plate', null,
@@ -67,22 +69,36 @@ describe('PluginFinder in LUNA', () => {
     expect(engine.transactions).toEqual(['begin', 'commit']);
   });
 
-  it('adds after what is there, even past a gap, and refuses a chain that does not fit', async () => {
+  it('puts a plugin where it belongs, moving the others with their settings, as one undo step', async () => {
     const { engine, luna, session, track } = await connected();
     const { plugins } = await readCatalog(luna, session, track);
-    await track.insert('uaudio_pure_plate', { slot: 'effect_5' });
+    const named = (name: string) => plugins.find((p) => p.name === name)!;
+    await track.insert('com.universal_audio_inc.vst.40AU', { slot: 'effect_0' });
+    await track.insert('uaudio_pure_plate', { slot: 'effect_1' });
+    engine.setValue(track.effectSlots[1]!.path, 'preset_name', 'Mine');
+    engine.transactions.length = 0;
+    const { moved } = await insert(luna, session, track, [{ plugin: named('Pro-Q 4') }, { plugin: named('Pro-DS') }], 'x');
     await engine.settled();
-    expect(slotsAfterInserts(track).map((s) => s.id)).toEqual(['effect_6', 'effect_7']);
-    await expect(insert(session, track, plugins.slice(0, 3), 'x')).rejects.toThrow('2 effect slots are free after the last plugin on Vocal; this needs 3.');
-    await insert(session, track, plugins.slice(0, 1), 'x');
-    expect(loaded(track)[6]).toBe(plugins[0]!.id);
+    expect(loaded(track).slice(0, 5)).toEqual(['com.FabF.au.aumf_FQ4p', 'com.universal_audio_inc.vst.40AU', 'com.FabF.au.aumf_FPds', 'uaudio_pure_plate', null]);
+    expect(track.effectSlots[3]!.presetName.value).toBe('Mine');
+    expect(moved.get(track.effectSlots[1]!)).toBe(track.effectSlots[3]);
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('refuses a chain that does not fit, and changes nothing', async () => {
+    const { luna, session, track } = await connected();
+    const { plugins } = await readCatalog(luna, session, track);
+    for (let i = 0; i < 6; i++) await track.insert('uaudio_pure_plate', { slot: `effect_${i}` });
+    const before = loaded(track);
+    await expect(insert(luna, session, track, plugins.slice(0, 3).map((plugin) => ({ plugin })), 'x')).rejects.toThrow('2 effect slots are free on Vocal; this needs 3.');
+    expect(loaded(track)).toEqual(before);
   });
 
   it('says which plugin did not load', async () => {
     const { luna, session, track } = await connected();
     const { plugins } = await readCatalog(luna, session, track);
     const gone = { ...plugins[0]!, id: 'com.gone.au.aufx_gone', name: 'Gone' };
-    await expect(insert(session, track, [plugins[1]!, gone], 'x')).rejects.toThrow(/couldn’t load Gone \(mixer\.missing_plug-in\)/);
+    await expect(insert(luna, session, track, [{ plugin: plugins[1]! }, { plugin: gone }], 'x')).rejects.toThrow(/couldn’t load Gone \(mixer\.missing_plug-in\)/);
   });
 
   it('leaves out UAD-2 plugins when they are turned off, and notices when LUNA says so', async () => {
@@ -145,9 +161,9 @@ describe('swapping an inserted plugin', () => {
     const { plugins } = await readCatalog(luna, session, track);
     const named = (name: string) => plugins.find((p) => p.name === name)!;
     const options = ['Pro-Q 4', 'Pro-DS', 'UAD Studer A800'].map(named);
-    const [slot] = await insert(session, track, [options[0]!], 'Insert');
+    const { placed: [where] } = await insert(luna, session, track, [{ plugin: options[0]! }], 'Insert');
     await engine.settled();
-    const placed: Placed = { channel: track, slot: slot!, options };
+    const placed: Placed = { ...where!, options };
     return { ...all, options, placed };
   }
 
@@ -236,4 +252,73 @@ describe('remembered picks', () => {
     expect(await readPicks(store)).toEqual({ y: 'a||b' });
     expect(await readPicks({ ...store, get: async () => ['x'] as never })).toEqual({});
   });
+});
+
+describe('sends', () => {
+  async function withPlate() {
+    const all = await connected();
+    const { plugins } = await readCatalog(all.luna, all.session, all.track);
+    const plate = plugins.find((p) => p.name === 'Pure Plate Reverb')!;
+    const send = (plugin = plate) => insert(all.luna, all.session, all.track, [{ plugin, category: 'reverb' as const, isOnSend: true }], 'x');
+    const aux = () => all.session.buses.items.filter((b) => b.busType.value === 'aux');
+    return { ...all, plugins, plate, send, aux };
+  }
+
+  it('makes a bus with the reverb and sends to it, heard, as one undo step', async () => {
+    const { engine, track, plate, send, aux } = await withPlate();
+    const { placed: [placed], undoSteps } = await send();
+    await engine.settled();
+    expect(aux().map((b) => b.name.value)).toEqual(['Reverb']);
+    expect([placed!.isOnSend, placed!.isShared]).toEqual([true, false]);
+    expect(placed!.slot.pluginId.value).toBe(plate.id);
+    expect(loaded(track).filter(Boolean)).toEqual([]);
+    expect(sendsTo(track, aux()[0]!)).toBe(true);
+    expect(track.outputs.byId('send_0')!.gain.real.value).toBe(SEND_LEVEL);
+    expect(engine.transactions.slice(-2 * undoSteps)).toEqual(Array(undoSteps).fill(['begin', 'commit']).flat());
+  });
+
+  it('shares a bus that has the reverb already', async () => {
+    const { engine, luna, session, plate, send, aux } = await withPlate();
+    await send();
+    await engine.settled();
+    const [other] = await session.newTrack({ name: 'Backing', stemFormat: 'stereo' });
+    await other!.effects.load();
+    const { placed: [placed] } = await insert(luna, session, other!, [{ plugin: plate, category: 'reverb', isOnSend: true }], 'x');
+    await engine.settled();
+    expect(aux()).toHaveLength(1);
+    expect(placed!.isShared).toBe(true);
+    expect(placed!.channel === aux()[0]).toBe(true);
+    expect(sendsTo(other!, aux()[0]!)).toBe(true);
+    const again = await insert(luna, session, other!, [{ plugin: plate, category: 'reverb', isOnSend: true }], 'x');
+    expect([placed!.isNewSend, again.placed[0]!.isNewSend]).toEqual([true, false]);
+    expect(sendsOf(other!).filter((s) => s.assigned)).toHaveLength(1); // it sends there already
+  });
+
+  it('does not take a bus that tracks play through for a reverb bus', async () => {
+    const { engine, session, track, plate, send, aux } = await withPlate();
+    const drums = await session.newBus({ name: 'Drum bus' });
+    await drums.insert(plate.id);
+    const [kick] = await session.newTrack({ name: 'Kick', stemFormat: 'mono' });
+    await kick!.main.retarget(drums);
+    await engine.settled();
+    await send();
+    await engine.settled();
+    expect(aux().map((b) => b.name.value)).toEqual(['Drum bus', 'Reverb']);
+    expect(sendsTo(track, drums)).toBe(false);
+  });
+
+  it('knows which steps of a chain are done already, on the channel or on a send', async () => {
+    const { engine, luna, session, track, plugins, send } = await withPlate();
+    await track.insert('com.FabF.au.aumf_FQ4p');
+    await send();
+    await engine.settled();
+    const { items } = answer('vocal chain', plugins);
+    const done = stepsDone(luna, session, track, items);
+    expect(items.flatMap((i) => (done.has(i) ? [[i.purpose, done.get(i)!.name]] : []))).toEqual([['Cut rumble and mud', 'Pro-Q 4'], ['Add space', 'Pure Plate Reverb']]);
+  });
+
+  it.each([
+    [['Mix', 'Wet Solo'], 1], [['DELAY: Wet Mix', 'DELAY: Wet Only'], 1], [['Reverb Mix', 'Reverb Wet Solo', 'Dyn Mix'], 1], [['Decay', 'Mix', 'Lock Mix', 'Mix Tilt'], 1],
+    [['Dry/Wet Mix', 'Small/Large Mix'], 0], [['Feedback Cross Mix', 'Wet Level', 'Mix'], 2], [['Decay', 'Size'], -1],
+  ])('finds the wet control in %j', (names, at) => expect(wetControl(names.map((name) => ({ name })))).toBe(at));
 });

@@ -2,7 +2,7 @@
     "package_name": "PluginFinder",
     "id": "com.gabrielacevedo.pluginfinder.luna",
     "title": "PluginFinder",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "manufacturer": "Gabriel Acevedo",
     "description": "Describe a sound or a chain in plain words and insert the right plugins from the ones you own.",
     "categories": [

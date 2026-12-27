@@ -8,6 +8,7 @@ export type Store = Pick<Luna.GlobalStorageContext, 'get' | 'set'>;
 export type Picks = Readonly<Record<string, string>>;
 
 const KEY = 'picks';
+const ON_SENDS = 'onSends';
 
 /** The same for a plugin's AU and VST3, and on mono and stereo channels. */
 export const pluginKey = (p: Plugin): string => `${matchKey(p.vendor ?? '')}|${p.platform ?? ''}|${matchKey(p.name)}`;
@@ -31,6 +32,10 @@ export async function savePicks(store: Store, choices: { key: string; plugin: Pl
   await store.set(KEY, picks);
   return picks;
 }
+
+/** Whether reverbs and delays go on a send. */
+export const readOnSends = async (store: Store): Promise<boolean> => (await store.get(ON_SENDS)) === true;
+export const saveOnSends = (store: Store, isOn: boolean): Promise<void> => store.set(ON_SENDS, isOn);
 
 export async function forgetPicks(store: Store): Promise<Picks> {
   await store.set(KEY, {});

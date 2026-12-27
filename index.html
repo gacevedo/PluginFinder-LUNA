@@ -32,6 +32,7 @@
     .arrows button:first-child { border-radius: 6px 0 0 6px; }
     .arrows button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
     .off .name, .off .purpose, .off .facts { opacity: .5; }
+    .there { color: var(--accent); font-size: 12px; }
     button[aria-pressed=true] { background: var(--line); border-color: var(--dim); }
     .offer { margin-top: 4px; }
     footer { display: flex; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); min-height: 36px; }
@@ -41,6 +42,8 @@
     #side { color: var(--dim); font-size: 12px; text-align: right; }
     .link { background: none; border: 0; padding: 0; color: var(--dim); text-decoration: underline; }
     #uad2-option { display: block; }
+    #sends-option { display: block; padding: 2px 0 6px; }
+    #sends { margin: 0 4px 0 0; vertical-align: -2px; accent-color: var(--accent); }
     #uad2 { margin: 0; vertical-align: -2px; accent-color: var(--accent); }
   </style>
 </head>
@@ -49,6 +52,7 @@
   <div id="target"></div>
   <main>
     <div id="examples"></div>
+    <label id="sends-option" hidden><input id="sends" type="checkbox"> Put reverb and delay on a send</label>
     <div id="results"></div>
   </main>
   <footer><div id="message" role="status"></div><div id="side"><div id="count"></div><button id="forget" class="link" hidden>Forget my picks</button><label id="uad2-option" hidden><input id="uad2" type="checkbox" checked> UAD-2 plugins</label></div></footer>

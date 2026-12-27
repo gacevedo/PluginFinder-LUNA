@@ -1,10 +1,10 @@
 // DOM wiring: connects to LUNA, follows the focused channel, asks and inserts. The answers come
 // from src/engine and everything that touches LUNA is in luna.ts.
+import { busWith, categoryOf, followMix, isSpace, sendsOf, stepsDone } from './channel';
+import { examplesFor } from './engine/tracks';
 import { CATEGORIES, characterName, type Plugin } from './engine/types';
-import { answer, followSlot, hasApollo, insert, InsertProblem, pluginIn, readCatalog, step, swap, swapOptions, Uad2Off, type Answer, type Channel, type Item, type Placed } from './luna';
-import { forgetPicks, pluginKey, readPicks, savePicks, type Picks, type Store } from './memory';
-
-const EXAMPLES = ['Vocal chain', 'Vintage vocal chain', 'Drum bus chain', 'Mastering chain', 'Fix a muddy vocal', 'Warm tape saturation'];
+import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, pluginIn, readCatalog, step, swap, swapOptions, Uad2Off, type Answer, type Channel, type Item, type Placed } from './luna';
+import { forgetPicks, pluginKey, readOnSends, readPicks, saveOnSends, savePicks, type Picks, type Store } from './memory';
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -24,9 +24,13 @@ let store: Store;
 let picks: Picks = {};
 /** What the user changed in the chain on show, by the step's purpose: the plugin's key, or a step left out. */
 let swapped = new Map<string, string>();
-let skipped = new Set<string>();
+/** Steps the user left out or put back in, by purpose: whether each is left out. */
+let leftOut = new Map<string, boolean>();
+/** Steps that a plugin on the channel does already. */
+let done = new Map<Item, Plugin>();
+let isOnSends = false;
 /** What was just inserted, to try other plugins in its place. */
-let placed: { title: string; isChain: boolean; items: Placed[]; releases: Luna.Unsubscribe[] } | undefined;
+let placed: { target: Channel; title: string; isChain: boolean; items: Placed[]; releases: Luna.Unsubscribe[] } | undefined;
 let isBusy = false;
 /** Follows the Apollo; the checkbox overrides it until the hardware changes or the page closes. */
 let includesUad2 = true;
@@ -71,8 +75,21 @@ function setUad2(isOn: boolean): void {
   void ask();
 }
 
-/** The step's plugin after the user's own changes. */
-const chosen = (item: Item): Plugin => item.options.find((p) => pluginKey(p) === swapped.get(item.purpose ?? '')) ?? item.plugin;
+const canSend = (target: Channel): boolean => sendsOf(target).length > 0;
+const goesOnSend = (item: Item): boolean => {
+  const target = channel();
+  return isOnSends && isSpace(categoryOf(item)) && !!target && canSend(target);
+};
+const isLeftOut = (item: Item): boolean => leftOut.get(item.purpose ?? '') ?? done.has(item);
+
+/** The step's plugin: the user's own, or for a send one that is on a bus to share already. */
+function chosen(item: Item): Plugin {
+  const own = item.options.find((p) => pluginKey(p) === swapped.get(item.purpose ?? ''));
+  const target = channel();
+  if (own || !item.purpose || (item.key && picks[item.key]) || !session || !target || !goesOnSend(item)) return own ?? item.plugin;
+  const on = session;
+  return item.options.find((p) => busWith(on, target, p)) ?? item.plugin;
+}
 
 /** Runs one edit of LUNA at a time, and shows what went wrong. */
 async function edit(doing: string, work: () => Promise<string>): Promise<void> {
@@ -111,21 +128,28 @@ function insertItems(items: Item[], title?: string): void {
   const plugins = items.map(chosen);
   const what = plugins.length === 1 ? plugins[0]!.name : `${plugins.length} plugins`;
   void edit(`Loading ${what}…`, async () => {
-    const slots = await insert(on, target, plugins, `Insert ${title?.toLowerCase() ?? what}`);
-    const added = items.map(({ options, purpose, key }, i): Placed => ({ channel: target, slot: slots[i]!, options, purpose, key }));
+    const additions = items.map((item, i) => ({ plugin: plugins[i]!, category: item.category, isOnSend: goesOnSend(item) }));
+    const { placed: slots, moved, notWet, undoSteps } = await insert(luna, on, target, additions, `Insert ${title?.toLowerCase() ?? what}`);
+    const added = items.map(({ options, category, purpose, key }, i): Placed => ({ ...slots[i]!, options, category, purpose, key }));
+    placed?.items.forEach((item) => (item.slot = moved.get(item.slot) ?? item.slot));
     if (session === on) place(added, target, title);
     const note = await remember(items.flatMap((item, i) => (swapped.has(item.purpose ?? '') ? [{ item, plugin: plugins[i]! }] : [])));
-    return `Inserted ${what} on ${target.name.value ?? 'the channel'}. ${UNDO_KEYS} undoes it.${note}`;
+    return `Inserted ${what} on ${target.name.value ?? 'the channel'}. ${undoText(undoSteps, 'undoes it')}${sendText(added, notWet)}${note}`;
   });
 }
 
+const undoText = (steps: number, does: string): string => (steps === 1 ? `${UNDO_KEYS} ${does}.` : `${UNDO_KEYS} twice ${does}.`);
+const wetText = (plugins: Plugin[]): string => (plugins.length ? ` Set ${plugins.map((p) => p.name).join(' and ')} to 100% wet: it has no mix control I recognize.` : '');
+const sendText = (items: Placed[], notWet: Plugin[]): string => (items.some((i) => i.isNewSend) ? ` The send is at ${String(SEND_LEVEL).replace('-', '−')} dB.` : '') + wetText(notWet);
+
 /** Shows what was inserted. Single plugins inserted one after the other on a channel stay together. */
 function place(items: Placed[], target: Channel, title?: string): void {
-  const earlier = !title && placed && !placed.isChain && placed.items[0]?.channel === target
+  const earlier = !title && placed && !placed.isChain && placed.target === target
     ? placed.items.filter((i) => pluginIn(i) && !items.some((n) => n.slot === i.slot)) : [];
   clearPlaced();
   const all = [...earlier, ...items];
   placed = {
+    target,
     title: `${title ?? 'Inserted'} on ${target.name.value ?? 'the channel'}`,
     isChain: title !== undefined,
     items: all,
@@ -142,6 +166,7 @@ function clearPlaced(): void {
 function finishPlaced(): void {
   clearPlaced();
   swapped = new Map();
+  leftOut = new Map();
   say('');
   render();
   void ask();
@@ -153,8 +178,8 @@ function swapPlaced(item: Placed, by: 1 | -1): void {
   const on = session;
   const to = step(swapOptions(item), from, by);
   void edit(`Loading ${to.name}…`, async () => {
-    await swap(on, item, to);
-    return `${to.name} replaced ${from.name}. ${UNDO_KEYS} brings it back.${await remember([{ item, plugin: to }])}`;
+    const { isWet, undoSteps } = await swap(on, item, to);
+    return `${to.name} replaced ${from.name}. ${undoText(undoSteps, 'brings it back')}${wetText(isWet ? [] : [to])}${await remember([{ item, plugin: to }])}`;
   });
 }
 
@@ -180,14 +205,14 @@ function arrows(id: string, what: string, move: (by: 1 | -1) => void): HTMLEleme
   return el;
 }
 
-function pluginRow(plugin: Plugin, options: Plugin[], purpose: string | undefined, isOwnPick: boolean): { row: HTMLElement; controls: HTMLElement } {
+function pluginRow(plugin: Plugin, options: Plugin[], purpose: string | undefined, isOwnPick: boolean, where = ''): { row: HTMLElement; controls: HTMLElement } {
   const row = make('div', 'row');
   const text = make('div', 'text');
   text.append(make('div', 'name', `${plugin.isFavorite ? '★ ' : ''}${plugin.name}`));
   if (purpose) text.append(make('div', 'purpose', purpose));
   const facts = [
     plugin.vendor, plugin.categories.map((c) => CATEGORIES[c].name).join(', '), plugin.character.slice(0, 3).map(characterName).join(', '),
-    options.length > 1 ? `${options.indexOf(plugin) + 1} of ${options.length}` : '', isOwnPick ? 'your pick' : '',
+    options.length > 1 ? `${options.indexOf(plugin) + 1} of ${options.length}` : '', isOwnPick ? 'your pick' : '', where,
   ];
   text.append(make('div', 'facts', facts.filter(Boolean).join(' · ')));
   const controls = make('div', 'controls');
@@ -207,14 +232,16 @@ function renderPlaced(list: HTMLElement): boolean {
   for (const { item, plugin } of rows) {
     const id = item.slot.path;
     const options = swapOptions(item);
-    const { row, controls } = pluginRow(plugin, options, item.purpose, false);
+    const { row, controls } = pluginRow(plugin, item.isShared ? [] : options, item.purpose, false, item.isOnSend ? `on ${item.channel.name.value ?? 'a bus'}` : '');
     const isOff = item.slot.bypassed.value === true;
     row.classList.toggle('off', isOff);
-    if (options.length > 1) controls.append(arrows(id, item.purpose?.toLowerCase() ?? 'this slot', (by) => swapPlaced(item, by)));
+    // Other channels may use a shared bus: changing it from here would change them too.
+    if (!item.isShared && options.length > 1) controls.append(arrows(id, item.purpose?.toLowerCase() ?? 'this slot', (by) => swapPlaced(item, by)));
     const bypass = button(`${id} bypass`, 'Bypass', `Bypass ${plugin.name}`, () =>
       void edit('', async () => { await item.slot.setBypassed(!isOff); return ''; }), !isBusy);
     bypass.setAttribute('aria-pressed', String(isOff));
-    controls.append(bypass, button(`${id} open`, 'Open', `Open ${plugin.name}`, () => void edit('', async () => { await item.slot.openEditor(); return ''; }), !isBusy));
+    if (!item.isShared) controls.append(bypass);
+    controls.append(button(`${id} open`, 'Open', `Open ${plugin.name}`, () => void edit('', async () => { await item.slot.openEditor(); return ''; }), !isBusy));
     list.append(row);
   }
   return placed.isChain;
@@ -227,19 +254,42 @@ function render(): void {
   list.replaceChildren();
   const target = channel();
   $('target').textContent = !session ? 'No session open' : target ? `On ${target.name.value ?? 'the focused channel'}` : 'Select a track to insert on';
-  $('examples').hidden = !!shown;
+  renderExamples(target);
+  done = shown?.title && session && target ? stepsDone(luna, session, target, shown.items) : new Map();
   $('forget').hidden = !Object.keys(picks).length;
   const isChainPlaced = renderPlaced(list);
   $('target').hidden = isChainPlaced;
+  $('sends-option').hidden = isChainPlaced || !target || !canSend(target) || !shown?.items.some((i) => isSpace(categoryOf(i)));
   if (shown && !isChainPlaced) renderAnswer(list, shown, !!target && !isBusy);
   const again = focused === undefined ? undefined : [...document.querySelectorAll<HTMLButtonElement>('[data-id]')].find((b) => b.dataset.id === focused);
   if (again && !again.disabled) again.focus();
 }
 
+let examples: string[] = [];
+function renderExamples(target: Channel | undefined): void {
+  $('examples').hidden = !!shown;
+  const next = examplesFor(target?.name.value, target instanceof Luna.Track ? target.instrumentDetermined.value : undefined, target instanceof Luna.Bus && target.isMaster);
+  if (next.join() === examples.join()) return;
+  examples = next;
+  $('examples').replaceChildren(...next.map((example) => {
+    const el = make('button', 'example', example);
+    el.onclick = () => submit(example);
+    return el;
+  }));
+}
+
+/** Where a reverb or delay goes: "on Reverb", a bus that has it already, or "on a new bus". */
+function sendFor(item: Item, plugin: Plugin): string {
+  const target = channel();
+  if (!session || !target || !goesOnSend(item)) return '';
+  const bus = busWith(session, target, plugin);
+  return bus ? `on ${bus.name.value ?? 'a bus'}` : 'on a new bus';
+}
+
 function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer }: Answer, canInsert: boolean): void {
   if (title) {
     const head = make('div', 'chain');
-    const wanted = items.filter((i) => !skipped.has(i.purpose ?? ''));
+    const wanted = items.filter((i) => !isLeftOut(i));
     const all = button('insert chain', 'Insert chain', 'Insert chain', () => insertItems(wanted, title), canInsert && wanted.length > 0);
     all.className = 'primary';
     head.append(make('h2', '', title), all);
@@ -255,9 +305,11 @@ function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer
     const { purpose, options, key } = item;
     const plugin = chosen(item);
     const isOwnPick = key !== undefined && picks[key] === pluginKey(plugin);
-    const { row, controls } = pluginRow(plugin, title ? options : [], purpose && `${i + 1}. ${purpose}`, isOwnPick);
+    const { row, controls } = pluginRow(plugin, title ? options : [], purpose && `${i + 1}. ${purpose}`, isOwnPick, sendFor(item, plugin));
+    const there = done.get(item);
+    if (there) row.querySelector('.text')!.append(make('div', 'there', `Already there: ${there.name}`));
     if (title && purpose) {
-      const isSkipped = skipped.has(purpose);
+      const isSkipped = isLeftOut(item);
       row.classList.toggle('off', isSkipped);
       if (!isSkipped && options.length > 1) {
         controls.append(arrows(purpose, purpose.toLowerCase(), (by) => {
@@ -266,7 +318,7 @@ function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer
         }));
       }
       const skip = button(`${purpose} skip`, 'Skip', `Leave out: ${purpose.toLowerCase()}`, () => {
-        if (!skipped.delete(purpose)) skipped.add(purpose);
+        leftOut.set(purpose, !isSkipped);
         render();
       }, !isBusy);
       skip.setAttribute('aria-pressed', String(isSkipped));
@@ -288,14 +340,16 @@ async function bindSession(): Promise<void> {
   if (session) {
     await session.ready();
     if (session !== next) return;
-    let named: Luna.Unsubscribe | undefined;
+    let followed: Luna.Unsubscribe[] = [];
     const follow = (): void => {
-      named?.();
-      named = channel()?.name.onChange(render);
+      followed.forEach((u) => u());
+      const target = channel();
+      followed = target ? [target.name.onChange(render), followMix(next, target, render)] : [];
+      if (target instanceof Luna.Track) followed.push(target.instrumentDetermined.onChange(render));
       render();
       void ask(); // which plugins fit depends on the channel's format
     };
-    releases.push(session.focusedChannel.onChange(follow), () => named?.());
+    releases.push(session.focusedChannel.onChange(follow), () => followed.forEach((u) => u()));
     follow();
   } else {
     render();
@@ -319,8 +373,10 @@ async function connect(): Promise<void> {
   store = luna.storage.context(STORAGE);
   try {
     picks = await readPicks(store);
+    isOnSends = await readOnSends(store);
+    $<HTMLInputElement>('sends').checked = isOnSends;
   } catch (error) {
-    console.error(error); // only the remembered picks are missing
+    console.error(error); // only what was remembered is missing
   }
   let isConnected = hasApollo(luna);
   setUad2(isConnected);
@@ -342,7 +398,7 @@ function submit(text: string): void {
   $<HTMLInputElement>('question').value = text;
   say('');
   swapped = new Map();
-  skipped = new Set();
+  leftOut = new Map();
   clearPlaced();
   if (question) return void ask();
   asks++;
@@ -363,13 +419,14 @@ $('forget').onclick = () =>
     void ask();
     return 'Forgot the plugins you swapped in.';
   });
+$<HTMLInputElement>('sends').onchange = (event) => {
+  isOnSends = (event.target as HTMLInputElement).checked;
+  render();
+  saveOnSends(store, isOnSends).catch((e: unknown) => say(problemText(e), 'error'));
+};
 // However the field is emptied, go back to the examples.
 $('question').addEventListener('input', () => {
   if (!$<HTMLInputElement>('question').value.trim()) submit('');
 });
-for (const example of EXAMPLES) {
-  const el = make('button', 'example', example);
-  el.onclick = () => submit(example);
-  $('examples').append(el);
-}
+renderExamples(undefined);
 connect().catch((e: unknown) => say(problemText(e), 'error'));

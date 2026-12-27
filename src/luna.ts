@@ -2,11 +2,14 @@
 // No DOM here, so tests run it against Luna.MockEngine. `Luna` is a global (vendor/luna.global.js).
 import { buildChain, chainFor, isChainAsked, UNCLEAR_CHAIN } from './engine/chain';
 import { classify } from './engine/classifier';
+import { arrange } from './engine/placement';
 import { interpret } from './engine/question';
 import { suggest } from './engine/ranking';
-import { newPlugin, type Plugin, type PluginKind } from './engine/types';
+import { newPlugin, type Category, type Plugin, type PluginKind } from './engine/types';
 import { matchKey } from './engine/words';
+import { busWith, categoryOf, loadMix, sendsOf, sendsTo, slotsOf } from './channel';
 import type { Picks } from './memory';
+import { platformOf, stripVendor, vendorName } from './names';
 
 export type Channel = Luna.Track | Luna.Bus;
 
@@ -22,6 +25,8 @@ export interface Item {
   plugin: Plugin;
   /** What else could go there, best first; holds `plugin` too. */
   options: Plugin[];
+  /** What it is there for, which decides its place on the channel. */
+  category?: Category;
   purpose?: string;
   /** What a remembered pick is saved under. */
   key?: string;
@@ -45,19 +50,6 @@ const formatRank = (id: string): number => {
   const at = FORMATS.indexOf(Luna.pluginFormat(id));
   return at < 0 ? FORMATS.length : at;
 };
-
-/** LUNA names UA's UAD-2 plugins' maker "universal_audio_inc". */
-const vendorName = (name: string): string => (/^universal[ _]audio/i.test(name) ? 'Universal Audio' : name);
-
-/** "FabFilter Pro-Q 4" by FabFilter -> "Pro-Q 4"; "Wavesfactory" isn't cut by "Waves". */
-export function stripVendor(name: string, vendor: string): string {
-  let rest = matchKey(vendor);
-  if (!rest || !matchKey(name).startsWith(rest) || matchKey(name) === rest) return name;
-  let at = 0;
-  for (; rest && at < name.length; at++) rest = rest.slice(matchKey(name[at]!).length);
-  if (/^[\p{L}\p{N}]/u.test(name.slice(at))) return name;
-  return name.slice(at).replace(/^[\s\-–:_]+/, '') || name;
-}
 
 function kindOf(effectType: string | undefined): PluginKind {
   if (effectType?.includes('instrument')) return 'instrument';
@@ -84,8 +76,7 @@ export async function readCatalog(luna: Luna.Client, session?: Luna.Session, cha
       continue;
     }
     const vendor = vendorName(row.manufacturer);
-    const isUA = vendor === 'Universal Audio';
-    const platform = !isUA ? undefined : /^UAD /.test(row.name) ? 'uad' : 'uadx';
+    const platform = platformOf(row.name, vendor);
     if (platform === 'uad') {
       hasUad2 = true;
       if (!includesUad2) continue;
@@ -115,14 +106,9 @@ export function answer(question: string, plugins: Plugin[], picks: Picks = {}): 
   }
   if (isChainAsked(interpret(question))) return { items: [], problem: UNCLEAR_CHAIN };
   const options = suggest(question, plugins);
-  const items = options.map((plugin) => ({ plugin, options }));
+  const { category } = interpret(question);
+  const items = options.map((plugin) => ({ plugin, options, category: category && plugin.categories.includes(category) ? category : undefined }));
   return items.length ? { items } : { items, offer: chainFor(question), problem: 'Nothing here fits that. Try a sound or a job, such as “warm tape saturation” or “muddy vocal”.' };
-}
-
-/** The empty slots after the last plugin, so a chain keeps its order and follows what is there. */
-export function slotsAfterInserts(channel: Channel): Luna.Effect[] {
-  const slots = channel.effectSlots;
-  return slots.slice(slots.findLastIndex((s) => !s.isEmpty) + 1);
 }
 
 /** A problem worth showing as it is. */
@@ -146,44 +132,167 @@ export function loadProblem(failed: { name: string; code: string }[]): InsertPro
 /** A plugin without a license is inserted all the same, and LUNA offers its demo. Seen: mixer.plugin_demo_not_started.uad2. */
 export const isLicensing = (code: string): boolean => /demo|licen[cs]e|authoriz/.test(code);
 
-/** Inserts the plugins in order at the end of the channel's inserts, as one undo step. Returns their slots. */
-export async function insert(session: Luna.Session, channel: Channel, plugins: Plugin[], name: string): Promise<Luna.Effect[]> {
-  await channel.effects.load();
-  await channel.effects.membersReady();
-  const free = slotsAfterInserts(channel);
-  if (free.length < plugins.length) {
-    const count = free.length === 1 ? '1 effect slot is' : `${free.length || 'no'} effect slots are`;
-    throw new InsertProblem(`${count} free after the last plugin on ${channel.name.value ?? 'this channel'}; this needs ${plugins.length}.`);
-  }
-  const slots = free.slice(0, plugins.length);
-  const broken = await load(session, channel, plugins, slots, name);
-  if (broken.length) throw loadProblem(broken);
-  // Whether a plugin is bypassed is known only once its controls are read.
-  await Promise.all(slots.map((s) => s.controls.load()));
-  return slots;
+/** The level a new send starts at, in dB. LUNA's own start at no level at all, so nothing would be heard. */
+export const SEND_LEVEL = -12;
+
+export interface Addition extends Pick<Item, 'plugin' | 'category'> {
+  /** On a bus the channel sends to, instead of on the channel. */
+  isOnSend?: boolean;
+}
+export interface Inserted {
+  channel: Channel;
+  slot: Luna.Effect;
+  /** On a bus that was there before, which other channels may use too. */
+  isShared?: boolean;
+  isOnSend?: boolean;
+  /** The channel didn't send to that bus before. */
+  isNewSend?: boolean;
+}
+export interface Insertion {
+  /** Where each plugin is, in the order given. */
+  placed: Inserted[];
+  /** Plugins that made room: from slot to slot. */
+  moved: Map<Luna.Effect, Luna.Effect>;
+  /** Plugins on a send whose dry sound couldn't be turned off. */
+  notWet: Plugin[];
+  /** How many steps undo it. */
+  undoSteps: number;
 }
 
-/** Loads each plugin into its slot, in place of what is there, as one undo step. Returns those that failed. */
-async function load(session: Luna.Session, channel: Channel, plugins: Plugin[], slots: Luna.Effect[], name: string): Promise<{ name: string; code: string }[]> {
-  try {
-    // Not slot.setPlugin: when a plugin doesn't load, that empties the slot in a step of its own.
-    await session.insertPlugins(plugins.map((p, i) => ({ channel, pluginId: p.id, slot: slots[i]!.id })), { name, timeoutMs: 30_000 });
-    return [];
-  } catch (error) {
-    const failed = plugins.flatMap((p, i) => {
-      const code = slots[i]!.pluginError.value;
-      return code ? [{ name: p.name, code }] : [];
-    });
-    if (!failed.length) throw error;
-    return failed.filter((f) => !isLicensing(f.code));
+/**
+ * Inserts plugins where they belong among those on the channel, moving some to make room, and puts
+ * those for a send on a bus: the one that has that plugin already, or a new one. One undo step, and
+ * a second one if a plugin on a send had to be set to its wet sound only.
+ */
+export async function insert(luna: Luna.Client, session: Luna.Session, channel: Channel, additions: Addition[], name: string): Promise<Insertion> {
+  await loadMix(session, channel);
+  const channelName = channel.name.value ?? 'this channel';
+  const slots = channel.effectSlots;
+  const inline = additions.filter((a) => !a.isOnSend);
+  const plan = arrange(slotsOf(luna, channel), inline.map((a) => categoryOf(a) ?? 'utility'));
+  if (!plan) {
+    const free = slots.filter((s) => s.isEmpty).length;
+    if (free >= inline.length) throw new InsertProblem(`${channelName} has plugins that can’t be moved to make room. Is it frozen?`);
+    throw new InsertProblem(`${free === 1 ? '1 effect slot is' : `${free || 'no'} effect slots are`} free on ${channelName}; this needs ${inline.length}.`);
   }
+  const freeSends = sendsOf(channel).filter((s) => !s.assigned);
+  const onSend = additions.filter((a) => a.isOnSend).map((addition) => {
+    const shared = busWith(session, channel, addition.plugin);
+    const send = shared && sendsTo(channel, shared) ? undefined : freeSends.shift();
+    if (!send && !(shared && sendsTo(channel, shared))) throw new InsertProblem(`${channelName} has no free send.`);
+    return { addition, shared, send };
+  });
+
+  const busUids = new Map<Addition, string>();
+  const base = `/sessions/${session.uid}`;
+  const loads: Load[] = inline.map((a, i) => ({ plugin: a.plugin, slot: slots[plan.added[i]!]! }));
+  // Everything here is sent without waiting for LUNA to show it: it does so after the last one.
+  const prepare = async (): Promise<void> => {
+    for (const [from, to] of plan.moves) {
+      await luna.raw.post('/move_insert', { session_uid: session.uid, source_uid: slots[from]!.uid.value, destination_uid: slots[to]!.uid.value, copy: false });
+    }
+    const taken = new Set(session.buses.items.map((b) => b.name.value));
+    for (const { addition, shared, send } of onSend) {
+      let bus = shared?.id;
+      if (!bus) {
+        const busName = freeName(categoryOf(addition) === 'delay' ? 'Delay' : 'Reverb', taken);
+        taken.add(busName);
+        const made = (await luna.raw.post(`${base}/new_track`, { uid: session.uid, name: busName, track_type: 'bus', stem_format: 'stereo' })) as { uid: string };
+        bus = made.uid;
+        await luna.raw.post(`${base}/set_inserts`, {
+          session_uid: session.uid, channel_uid: bus,
+          inserts: [{ insert_type: 'effect_0', plugin_id: addition.plugin.id, plugin_name: luna.plugins.byId(addition.plugin.id)?.name.value ?? addition.plugin.name }],
+        });
+      }
+      busUids.set(addition, bus);
+      if (!send) continue;
+      const source = channel instanceof Luna.Track ? { track_uid: channel.id } : { bus_src_uid: channel.id };
+      await luna.raw.post(`${base}/new_output_assignment`, { session_uid: session.uid, ...source, output_type: send.id, bus_uid: bus });
+      await send.gain.real.set(SEND_LEVEL);
+    }
+  };
+  const findSlots = async (): Promise<Load[]> =>
+    Promise.all(onSend.filter((o) => !o.shared).map(async ({ addition }) => {
+      const uid = busUids.get(addition)!;
+      await Luna.settle(() => session.buses.byId(uid) !== undefined, 'new bus');
+      const bus = session.buses.byId(uid)!;
+      await bus.effects.load();
+      await bus.effects.membersReady();
+      return { plugin: addition.plugin, slot: bus.effects.byId('effect_0')! };
+    }));
+  const broken = await load(session, loads, name, prepare, findSlots);
+  if (broken.length) throw loadProblem(broken);
+
+  const placed = additions.map((addition): Inserted => {
+    if (!addition.isOnSend) return { channel, slot: slots[plan.added[inline.indexOf(addition)]!]! };
+    const { shared, send } = onSend.find((o) => o.addition === addition)!;
+    const bus = session.buses.byId(busUids.get(addition)!)!;
+    const slot = bus.effectSlots.find((s) => s.pluginId.value === addition.plugin.id) ?? bus.effectSlots[0]!;
+    return { channel: bus, slot, isOnSend: true, isShared: shared !== undefined, isNewSend: send !== undefined };
+  });
+  // Whether a plugin is bypassed is known only once its controls are read.
+  await Promise.all(placed.map((p) => p.slot.controls.load()));
+  const onNewBus = placed.flatMap((p, i) => (p.isOnSend && !p.isShared ? [{ slot: p.slot, plugin: additions[i]!.plugin }] : []));
+  const { notWet, isChanged } = await makeWet(session, onNewBus);
+  return { placed, moved: new Map(plan.moves.map(([a, b]) => [slots[a]!, slots[b]!])), notWet, undoSteps: isChanged ? 2 : 1 };
+}
+
+const freeName = (name: string, taken: ReadonlySet<string | undefined>): string => {
+  for (let n = 1; ; n++) {
+    const tried = n === 1 ? name : `${name} ${n}`;
+    if (!taken.has(tried)) return tried;
+  }
+};
+
+/** The control that leaves only the wet sound: a switch for it, else the mix. "DELAY: Wet Only" is Nectar's. */
+export function wetControl(params: { name: string | undefined }[]): number {
+  const names = params.map((p) => (p.name ?? '').replace(/^.*:\s*/, '').trim());
+  const at = names.findIndex((n) => /^(\w+ )?wet (solo|only)$/i.test(n));
+  return at >= 0 ? at : names.findIndex((n) => /^((dry|wet)\s*\/?\s*(wet|dry)( mix)?|wet mix|(reverb |delay )?mix)$/i.test(n));
+}
+
+/** A plugin on a send plays along with the dry channel, so its own dry sound has to go. */
+async function makeWet(session: Luna.Session, plugins: { slot: Luna.Effect; plugin: Plugin }[]): Promise<{ notWet: Plugin[]; isChanged: boolean }> {
+  const notWet: Plugin[] = [];
+  const controls: Luna.Control[] = [];
+  for (const { slot, plugin } of plugins) {
+    const { params } = slot;
+    const control = params[wetControl(params.map((p) => ({ name: p.name.value })))];
+    if (!control) notWet.push(plugin);
+    else if (control.normalized.value !== 1) controls.push(control);
+  }
+  if (controls.length) {
+    await session.transaction('Set to wet only', async () => {
+      for (const c of controls) await c.normalized.set(1);
+    });
+  }
+  return { notWet, isChanged: controls.length > 0 };
+}
+
+interface Load { plugin: Plugin; slot: Luna.Effect }
+
+/**
+ * Loads each plugin into its slot, in place of what is there, as one undo step along with what
+ * `prepare` does. `more` finds slots that exist only afterwards. Returns the plugins that failed.
+ */
+async function load(session: Luna.Session, loads: Load[], name: string, prepare?: () => Promise<void>, more?: () => Promise<Load[]>): Promise<{ name: string; code: string }[]> {
+  await session.transaction(name, async () => {
+    await prepare?.();
+    // Without waiting: when a plugin doesn't load, setPlugin would empty the slot in a step of its own.
+    for (const { slot, plugin } of loads) await slot.setPlugin(plugin.id, { wait: false });
+  });
+  const all = [...loads, ...((await more?.()) ?? [])];
+  await Promise.all(all.map(({ slot, plugin }) => slot.waitForPlugin(30_000, plugin.id)));
+  return all.flatMap(({ slot, plugin }) => {
+    const code = slot.pluginError.value;
+    return code && !isLicensing(code) ? [{ name: plugin.name, code }] : [];
+  });
 }
 
 /** A plugin PluginFinder inserted, still in its slot or not. */
-export interface Placed {
-  channel: Channel;
-  slot: Luna.Effect;
+export interface Placed extends Inserted {
   options: Plugin[];
+  category?: Category;
   purpose?: string;
   key?: string;
 }
@@ -235,7 +344,7 @@ export function swapDelay(slot: Luna.Effect, ids: string[], now = Date.now()): n
 }
 
 /** Replaces a placed plugin, as one undo step. */
-export async function swap(session: Luna.Session, placed: Placed, to: Plugin): Promise<void> {
+export async function swap(session: Luna.Session, placed: Placed, to: Plugin): Promise<{ isWet: boolean; undoSteps: number }> {
   const before = pluginIn(placed);
   const delay = before ? swapDelay(placed.slot, [before.id, to.id]) : 0;
   if (delay) await new Promise((r) => setTimeout(r, delay));
@@ -243,9 +352,12 @@ export async function swap(session: Luna.Session, placed: Placed, to: Plugin): P
   if (!from) throw new InsertProblem('That slot has changed in LUNA, so nothing was replaced.');
   let broken;
   try {
-    [broken] = await load(session, placed.channel, [to], [placed.slot], `Swap ${from.name} for ${to.name}`);
+    [broken] = await load(session, [{ plugin: to, slot: placed.slot }], `Swap ${from.name} for ${to.name}`);
   } finally {
     lastSwaps.set(placed.slot, Date.now());
   }
   if (broken) throw new InsertProblem(`LUNA couldn’t load ${to.name} (${broken.code}). Undo brings back ${from.name}, or try another.`);
+  if (!placed.isOnSend) return { isWet: true, undoSteps: 1 };
+  const { notWet, isChanged } = await makeWet(session, [{ slot: placed.slot, plugin: to }]);
+  return { isWet: !notWet.length, undoSteps: isChanged ? 2 : 1 };
 }
