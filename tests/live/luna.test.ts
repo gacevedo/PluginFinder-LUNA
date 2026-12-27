@@ -1,7 +1,7 @@
 // Against a running LUNA with a session open: npm run test:live. Works only on tracks and a bus it
 // makes and deletes again; their steps stay in the session's undo history, so use a throwaway session.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sendsTo } from '../../src/channel';
+import { busWith, loadMix, sendsTo } from '../../src/channel';
 import { SEND_LEVEL, answer, hasApollo, insert, pluginIn, readCatalog, step, swap, swapOptions, wetControl, type Channel } from '../../src/luna';
 
 declare const process: { env: Record<string, string | undefined> };
@@ -121,14 +121,16 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
   });
 
   it('puts a reverb on a send, wet only, and shares its bus with the next track', async () => {
-    const tracks = [];
+    const tracks: Luna.Track[] = [];
     for (const name of ['PF test send 1', 'PF test send 2']) {
       const [track] = await session.newTrack({ name, stemFormat: 'stereo' });
       made.tracks.push(track!.id);
       tracks.push(track!);
     }
     const { plugins } = await readCatalog(luna, session, tracks[0]!, false);
-    const pick = answer('plate reverb', plugins).items[0]!.plugin;
+    await loadMix(session, tracks[0]!);
+    // One that no bus has yet: the session's own bus would be shared.
+    const pick = plugins.find((p) => p.categories[0] === 'reverb' && p.platform === 'uadx' && !busWith(session, tracks[0]!, p))!;
     const buses = (): string[] => session.buses.items.map((b) => b.id);
     const before = buses();
     const send = (track: Luna.Track) => insert(luna, session, track, [{ plugin: pick, category: 'reverb', isOnSend: true }], 'Insert reverb');
@@ -136,6 +138,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     const steps = stepsFrom();
     const first = await send(tracks[0]!); // LUNA names a step that makes a bus itself
     const { channel: bus, slot } = first.placed[0]!;
+    expect(before).not.toContain(bus.id); // or the clean-up would delete the user's bus
     made.buses.push(bus);
     expect(await steps()).toEqual(['New Bus', 'Set to wet only'].slice(0, first.undoSteps));
     expect(first.notWet).toEqual([]);
