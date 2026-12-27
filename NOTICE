@@ -1,0 +1,17 @@
+PluginFinder for LUNA
+Copyright 2026 Gabriel Acevedo
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file, or
+http://www.apache.org/licenses/LICENSE-2.0.
+
+vendor/luna.global.js is @uaudio/luna-builder-sdk 3.1.4, unmodified:
+
+    @uaudio/luna-builder-sdk
+    Copyright 2026 Universal Audio, Inc.
+
+    This product is licensed under the Apache License, Version 2.0. See the LICENSE
+    file, or http://www.apache.org/licenses/LICENSE-2.0.
+
+PluginFinder is an independent project, not made or endorsed by Universal Audio.
+Product and company names belong to their owners, and are used only to identify
+their products.

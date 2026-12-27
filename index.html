@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PluginFinder</title>
+  <style>
+    :root { color-scheme: dark; --bg: #17181a; --raised: #222427; --line: #33363a; --text: #e6e7e9; --dim: #a0a4aa; --accent: #e8b04a; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13px/1.4 -apple-system, "Segoe UI", sans-serif; }
+    form { padding: 12px 12px 8px; }
+    input[type=search] { width: 100%; font: inherit; font-size: 14px; padding: 8px 10px; color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; }
+    button { font: inherit; flex: none; color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+    button:hover:enabled { border-color: var(--dim); }
+    button:disabled { opacity: .45; cursor: default; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #1a1408; font-weight: 600; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    #target { padding: 0 12px 8px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    main { flex: 1; overflow: auto; padding: 0 12px 12px; }
+    #examples { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chain { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; }
+    h2 { margin: 0; font-size: 14px; }
+    .row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+    .row .text { flex: 1; min-width: 0; }
+    .name { font-weight: 600; overflow-wrap: anywhere; }
+    .facts, .problem { color: var(--dim); }
+    .facts { font-size: 12px; }
+    footer { display: flex; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); min-height: 36px; }
+    #message { flex: 1; }
+    #message.error { color: #ff9a8a; }
+    #message.done { color: #9fd89a; }
+    #side { color: var(--dim); font-size: 12px; text-align: right; }
+    #uad2 { margin: 0; vertical-align: -2px; accent-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <form id="ask"><input id="question" type="search" placeholder="Describe a sound, a problem or a chain" aria-label="What do you need?" autocomplete="off" spellcheck="false" autofocus></form>
+  <div id="target"></div>
+  <main>
+    <div id="examples"></div>
+    <div id="results"></div>
+  </main>
+  <footer><div id="message" role="status"></div><div id="side"><div id="count"></div><label id="uad2-option" hidden><input id="uad2" type="checkbox" checked> UAD-2 plugins</label></div></footer>
+  <script src="vendor/luna.global.js"></script>
+  <!-- Built from src/ by npm run build: one classic script, never a module script. -->
+  <script src="dist/main.js"></script>
+</body>
+</html>

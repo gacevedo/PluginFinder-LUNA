@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 1024 1024">
+  <!-- PluginFinder's AppIcon.icon as a full square: listings round the corners. icon.png is this, rendered. -->
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6b5cfa"/><stop offset="1" stop-color="#331f9e"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity=".35"/></filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#fill)"/>
+  <g filter="url(#shadow)"><path fill="#fff" fill-rule="evenodd" d="M270 264H594A70 70 0 0 1 664 334L664.0 414.0A26 26 0 0 0 701.8 437.2A84 84 0 1 1 701.8 586.8A26 26 0 0 0 664.0 610.0L664 690A70 70 0 0 1 594 760H270A70 70 0 0 1 200 690L200.0 610.0A26 26 0 0 1 237.8 586.8A84 84 0 1 0 237.8 437.2A26 26 0 0 1 200.0 414.0L200 334A70 70 0 0 1 270 264ZM408.0 459.0A22.0 22.0 0 0 1 452.0 459.0V565.0A22.0 22.0 0 0 1 408.0 565.0ZM486.0 389.0A22.0 22.0 0 0 1 530.0 389.0V635.0A22.0 22.0 0 0 1 486.0 635.0ZM564.0 434.0A22.0 22.0 0 0 1 608.0 434.0V590.0A22.0 22.0 0 0 1 564.0 590.0Z"/></g>
+</svg>

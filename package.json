@@ -1,0 +1,28 @@
+{
+  "name": "plugin_finder",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "Gabriel Acevedo",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "PluginFinder, a LUNA Add On built with @uaudio/luna-builder-sdk",
+  "scripts": {
+    "build": "tsc && vite build",
+    "dev": "vite build --watch",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:live": "UA_LIVE=1 vitest run tests/live",
+    "serve": "ua-builder serve",
+    "install-addon": "npm run build && ua-builder install",
+    "pack": "npm run build && ua-builder pack",
+    "sdk": "git clone --depth 1 --branch v3.1.4 https://github.com/uaudio-labs/luna-builder-sdk.git ../luna-builder-sdk",
+    "sync": "node tests/sync-from-pluginfinder.mjs"
+  },
+  "devDependencies": {
+    "@uaudio/luna-builder-sdk": "file:../luna-builder-sdk/plugins/ua-luna-builder",
+    "typescript": "5.9.3",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}
