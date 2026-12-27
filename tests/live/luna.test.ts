@@ -9,6 +9,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
   let luna: Luna.Client;
   let session: Luna.Session;
   const made: { tracks: string[]; bus?: Luna.Bus } = { tracks: [] };
+  const notes: string[] = [];
   const loaded = (c: Channel) => c.effectSlots.map((s) => s.pluginId.value || null).filter(Boolean);
   const entries = async (): Promise<string[]> => {
     await new Promise((r) => setTimeout(r, 600)); // LUNA records a step shortly after the edit
@@ -23,6 +24,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     console.log('LUNA', JSON.stringify(luna.status.value), 'session', session.name.value, 'Apollo', hasApollo(luna));
   });
   afterAll(async () => {
+    if (notes.length) console.log(notes.join('\n'));
     if (made.tracks.length) await session.deleteTracks(made.tracks);
     await made.bus?.delete();
     await luna.close();
@@ -53,6 +55,21 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
   it('inserts a chain on a bus, undone in one step', async () => {
     made.bus = await session.newBus({ name: 'PF test bus' });
     await chainAndUndo(made.bus, 'drum bus chain');
+  });
+
+  // One insert and one undo only: doing that over and over with UAD-2 plugins crashed LUNA 3.1.4.
+  it('inserts a UAD-2 plugin on an Apollo, licensed or not', async (context) => {
+    if (process.env.UA_LIVE_UAD2 !== '1' || !hasApollo(luna)) return context.skip('needs an Apollo, and UA_LIVE_UAD2=1');
+    const [track] = await session.newTrack({ name: 'PF test UAD-2', stemFormat: 'stereo' });
+    made.tracks.push(track!.id);
+    const uad2 = (await readCatalog(luna, session, track, true)).plugins.filter((p) => p.platform === 'uad');
+    const pick = answer(process.env.UAD2_ASK ?? 'plate reverb', uad2).items[0]!.plugin;
+    await insert(session, track!, [pick], `Insert ${pick.name}`);
+    notes.push(`${pick.name}: ${track!.effectSlots[0]!.pluginError.value ?? 'loaded'}`);
+    expect(loaded(track!)).toEqual([pick.id]); // still there, to start its demo from
+    await new Promise((r) => setTimeout(r, 3000));
+    await session.undo();
+    await Luna.settle(() => loaded(track!).length === 0, 'the UAD-2 plugin is undone');
   });
 
   it('inserts one plugin after the last one, and refuses a chain without room', async () => {

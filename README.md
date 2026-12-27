@@ -40,7 +40,8 @@ all of it, nothing is inserted and PluginFinder says how many slots are free.
   tracks. Plugins that LUNA reports as unlicensed are left out.
 - When no plugin of yours suits a step of a chain, PluginFinder leaves it out and names the step.
 - **UAD-2 plugins** need UA hardware, so they are offered only while an Apollo is connected. With other hardware, such as
-  a UAD-2 Satellite, turn on **UAD-2 plugins** at the bottom of the panel.
+  a UAD-2 Satellite, turn on **UAD-2 plugins** at the bottom of the panel, which appears once you have asked
+  something.
 - When you own both the native and the UAD-2 version of a plugin, the native one is usually picked.
 - Questions are understood in English only.
 

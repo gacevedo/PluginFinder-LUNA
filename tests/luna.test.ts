@@ -1,6 +1,6 @@
 // The LUNA side against Luna.MockEngine: which plugins are offered, and how picks are inserted.
 import { describe, expect, it } from 'vitest';
-import { answer, hasApollo, insert, InsertProblem, loadProblem, readCatalog, Uad2Off, slotsAfterInserts, stripVendor } from '../src/luna';
+import { answer, hasApollo, insert, InsertProblem, isLicensing, loadProblem, readCatalog, Uad2Off, slotsAfterInserts, stripVendor } from '../src/luna';
 
 async function connected() {
   const engine = new Luna.MockEngine();
@@ -95,6 +95,12 @@ describe('PluginFinder in LUNA', () => {
     expect(other).not.toBeInstanceOf(Uad2Off);
   });
 
+  it('leaves licensing to LUNA', () => {
+    expect(isLicensing('mixer.plugin_demo_not_started.uad2')).toBe(true);
+    expect(isLicensing('mixer.plugin_disabled.uad2')).toBe(false);
+    expect(isLicensing('mixer.missing_plug-in')).toBe(false);
+  });
+
   it('knows when an Apollo is connected', async () => {
     const { engine, luna } = await connected();
     await luna.drivers.watch().ready;
@@ -104,7 +110,8 @@ describe('PluginFinder in LUNA', () => {
       return hasApollo(luna);
     };
     expect(await connect({ id: 'a', type: 'built_in', name: 'MacBook Pro Speakers' })).toBe(false);
-    expect(await connect({ id: 'a', type: 'built_in', name: 'MacBook Pro Speakers' }, { id: 'b', type: 'apollo', name: 'Apollo x4' })).toBe(true);
+    expect(await connect({ id: 'a', type: 'built_in', name: 'MacBook Pro Speakers' }, { id: 'b', type: 'apollo_thunderbolt', name: 'Studio A' })).toBe(true);
+    for (const type of ['apollo', 'apollo_usb', 'apollo_firewire']) expect(await connect({ id: 'b', type, name: 'Studio A' })).toBe(true);
     expect(await connect({ id: 'c', type: 'volt', name: 'Volt 2' })).toBe(false);
   });
 

@@ -121,7 +121,7 @@ export class Uad2Off extends InsertProblem {}
 
 /** Whether an Apollo is connected. A UAD-2 Satellite isn't an audio interface, so LUNA may not list it here. */
 export const hasApollo = (luna: Luna.Client): boolean =>
-  (luna.drivers.connected.value ?? []).some((d) => d.type === 'apollo' || /apollo/i.test(d.name ?? ''));
+  (luna.drivers.connected.value ?? []).some((d) => d.type?.startsWith('apollo') || /apollo/i.test(d.name ?? ''));
 
 /** What to tell the user about plugins that didn't load, given each one's error code. */
 export function loadProblem(failed: { name: string; code: string }[]): InsertProblem {
@@ -131,6 +131,9 @@ export function loadProblem(failed: { name: string; code: string }[]): InsertPro
   }
   return new InsertProblem(`LUNA couldn’t load ${names} (${[...new Set(failed.map((f) => f.code))].join(', ')}). Undo removes everything just inserted.`);
 }
+
+/** A plugin without a license is inserted all the same, and LUNA offers its demo. Seen: mixer.plugin_demo_not_started.uad2. */
+export const isLicensing = (code: string): boolean => /demo|licen[cs]e|authoriz/.test(code);
 
 /** Inserts the plugins in order at the end of the channel's inserts, as one undo step. */
 export async function insert(session: Luna.Session, channel: Channel, plugins: Plugin[], name: string): Promise<void> {
@@ -148,6 +151,8 @@ export async function insert(session: Luna.Session, channel: Channel, plugins: P
       const code = free[i]!.pluginError.value;
       return code ? [{ name: p.name, code }] : [];
     });
-    throw failed.length ? loadProblem(failed) : error;
+    const broken = failed.filter((f) => !isLicensing(f.code));
+    if (failed.length && !broken.length) return;
+    throw broken.length ? loadProblem(broken) : error;
   }
 }
