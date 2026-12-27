@@ -1,6 +1,7 @@
 // Ported from PluginFinder's PluginCatalog.swift, PluginSearch.swift and AskEngine.plan: which
 // plugins fit a question, best first, picked without a model.
 import { collapse, mergePlatforms, spreadSuites, variantCount, type Scored } from './family';
+import { sources, voices } from './knowledge';
 import { interpret, jobsOf, requiringCharacter, type Reading } from './question';
 import { allCategories, allCharacters, categoryTerms, characterTerms, count, intersects, isInstrument, type Plugin } from './types';
 import { compareNames, fold, matchKey, nameWords } from './words';
@@ -85,7 +86,10 @@ function characterMatches(plugins: Plugin[], reading: Reading): Plugin[] {
 /** Plugins a question names by hardware, name or vendor. */
 function namedMatches(plugins: Plugin[], reading: Reading): Plugin[] {
   const words = nameableWords(reading);
+  // "Abbey Road vocal" doesn't mean Vocal Rider: a source counts only next to another word that matches.
+  const telling = words.filter((w) => !sources.has(w));
   const scored = plugins.flatMap((plugin) => {
+    if (telling.length && !telling.some((w) => names(plugin, w))) return [];
     const matched = words.filter((w) => names(plugin, w)).length;
     // "1176": plugins called 1176 before a channel strip that contains one.
     return matched ? [{ plugin, score: 100 * matched + words.filter((w) => nameOrVendorHas(plugin, w)).length }] : [];
@@ -94,6 +98,14 @@ function namedMatches(plugins: Plugin[], reading: Reading): Plugin[] {
     .sort((a, b) => b.score - a.score || byFavorite(a, b) || variantCount(a.plugin.name) - variantCount(b.plugin.name) || byName(a, b))
     .map((s) => s.plugin);
 }
+
+const VOICE_WORDS = new Set(['vocal', 'vocals', 'voice', 'voices', 'nectar']);
+/** Moves plugins made for voices ("Vocal Rider") last, for a question about something else. */
+export const voicesLast = (found: Plugin[]): Plugin[] => {
+  const isForVoice = (p: Plugin): boolean => nameWords(p.name).some((w) => VOICE_WORDS.has(w));
+  return [...found.filter((p) => !isForVoice(p)), ...found.filter(isForVoice)];
+};
+const isAboutOther = ({ tokens }: Reading): boolean => tokens.some((t) => sources.has(t)) && !tokens.some((t) => voices.has(t) || VOICE_WORDS.has(t));
 
 /** True when the question is only this plugin's maker, or how its name starts: "fabfilter", "native". */
 function isByMaker(plugin: Plugin, question: string): boolean {
@@ -115,12 +127,19 @@ export function suggest(question: string, plugins: Plugin[], limit = 5): Plugin[
     }
     if (!found.length && reading.category) found = candidates(plugins, reading);
     if (!found.length) found = characterMatches(plugins, reading);
+    // "Lo-fi drums" with no lo-fi plugin: something to rough them up with.
+    if (!found.length && reading.character.includes('lofi')) {
+      found = candidates(plugins, { ...reading, category: 'saturation', character: [], prefer: ['tape', 'vintage', 'analog', 'aggressive'] });
+    }
   } else {
     found = candidates(plugins, reading);
   }
+  // Before the cut, so that they don't take the others' places.
+  if (isAboutOther(reading)) found = voicesLast(found);
   found = found.slice(0, 12);
   // "Harsh resonances": a plugin known for both leads, before one known only for resonances.
   const jobs = new Map(found.map((p) => [p, jobsOf(p, reading)]));
   const most = Math.max(1, ...jobs.values());
-  return [...found.filter((p) => jobs.get(p) === most), ...found.filter((p) => jobs.get(p) !== most)].slice(0, limit);
+  const sorted = [...found.filter((p) => jobs.get(p) === most), ...found.filter((p) => jobs.get(p) !== most)];
+  return (isAboutOther(reading) ? voicesLast(sorted) : sorted).slice(0, limit);
 }

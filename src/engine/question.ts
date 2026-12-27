@@ -13,9 +13,11 @@ export interface Reading {
   prefer: Character[];
   /** Every word of the question. */
   tokens: string[];
+  /** Words for the job the named problem calls for: "fizzy" -> "harsh". */
+  implied: string[];
 }
 
-export const newReading = (fields: Partial<Reading> = {}): Reading => ({ character: [], words: [], prefer: [], tokens: [], ...fields });
+export const newReading = (fields: Partial<Reading> = {}): Reading => ({ character: [], words: [], prefer: [], tokens: [], implied: [], ...fields });
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'some', 'more', 'less', 'like', 'make', 'want', 'need', 'add', 'get', 'give',
@@ -29,6 +31,7 @@ export const tokenize = (text: string): string[] =>
     .replace(/\bs[ -]sounds?\b|\besses\b/g, 'sibilance')
     .replace(/(^|\s)ess\b/g, ' sibilance') // not "de-ess"
     .replace(/\b(?:mic(?:rophone)?[ -])?pre[ -]?amp(?:s|lifiers?)?\b|\bmic[ -]pres?\b/g, 'preamp')
+    .replace(/\bhip hop\b/g, 'hip-hop')
     .split(/[^\p{L}\p{N}-]+/u)
     .map((t) => t.replace(/^-+|-+$/g, ''))
     .filter(Boolean);
@@ -37,14 +40,14 @@ export const tokenize = (text: string): string[] =>
 export const matches = (token: string, term: string): boolean =>
   token === term || (token.length >= 4 && term.length >= 4 && (term.startsWith(token) || token.startsWith(term)));
 
-function begins(phrase: string, at: number, tokens: string[]): boolean {
+function begins(phrase: string, at: number, tokens: string[], isExact = false): boolean {
   const words = phrase.split(' ').filter(Boolean);
-  return words.length > 0 && at + words.length <= tokens.length && words.every((w, i) => matches(tokens[at + i]!, w));
+  return words.length > 0 && at + words.length <= tokens.length && words.every((w, i) => (isExact ? tokens[at + i] === w : matches(tokens[at + i]!, w)));
 }
 export const mentions = (phrase: string, tokens: string[]): boolean => tokens.some((_, i) => begins(phrase, i, tokens));
 
 /** How many of the jobs a plugin is known for the question mentions. */
-export const jobsOf = (plugin: Plugin, reading: Reading): number => plugin.goodFor.filter((j) => mentions(j, reading.tokens)).length;
+export const jobsOf = (plugin: Plugin, reading: Reading): number => plugin.goodFor.filter((j) => mentions(j, [...reading.tokens, ...reading.implied])).length;
 
 /**
  * The category is the first effect named, else one implied by a problem ("muddy" -> EQ) or a
@@ -64,7 +67,7 @@ export function interpret(question: string): Reading {
         else effect ??= category;
       } else if (!allCharacters.some((c) => characterTerms(c).includes(token))) {
         // "punchy" asks for a character, although it shares a stem with the problem word "punch".
-        problem ??= problems.find((p) => p.words.some((w) => begins(w, index, tokens)));
+        problem ??= problems.find((p) => p.words.some((w) => begins(w, index, tokens, p.isExact)));
       }
     }
     for (const c of allCharacters) {
@@ -80,7 +83,10 @@ export function interpret(question: string): Reading {
   }
   const named = problem as Problem | undefined; // assigned in the callback above
   result.category = effect ?? named?.category ?? (result.character.some(isSpace) ? 'reverb' : undefined) ?? instrument;
-  if (named && named.category === result.category) result.prefer = named.prefer;
+  if (named && named.category === result.category) {
+    result.prefer = named.prefer;
+    if (named.job) result.implied = tokenize(named.job);
+  }
   return result;
 }
 

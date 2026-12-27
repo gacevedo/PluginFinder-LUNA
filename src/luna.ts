@@ -1,11 +1,12 @@
 // What touches LUNA: reads the plugins that fit the focused channel, and inserts the picks.
 // No DOM here, so tests run it against Luna.MockEngine. `Luna` is a global (vendor/luna.global.js).
-import { buildChain, isChainAsked, UNCLEAR_CHAIN } from './engine/chain';
+import { buildChain, chainFor, isChainAsked, UNCLEAR_CHAIN } from './engine/chain';
 import { classify } from './engine/classifier';
 import { interpret } from './engine/question';
 import { suggest } from './engine/ranking';
 import { newPlugin, type Plugin, type PluginKind } from './engine/types';
 import { matchKey } from './engine/words';
+import type { Picks } from './memory';
 
 export type Channel = Luna.Track | Luna.Bus;
 
@@ -17,14 +18,25 @@ export interface Catalog {
   hasUad2: boolean;
 }
 
+export interface Item {
+  plugin: Plugin;
+  /** What else could go there, best first; holds `plugin` too. */
+  options: Plugin[];
+  purpose?: string;
+  /** What a remembered pick is saved under. */
+  key?: string;
+}
+
 export interface Answer {
   /** "Vocal chain"; missing for a plain list. */
   title?: string;
-  items: { plugin: Plugin; purpose?: string }[];
+  items: Item[];
   /** A chain's steps that no plugin here can do: "Tame sibilance". */
   missing?: string[];
   /** Shown instead of results. */
   problem?: string;
+  /** A chain to offer along with the problem: "Bass chain". */
+  offer?: string;
 }
 
 /** Best first, when one plugin is there in several formats. */
@@ -95,17 +107,16 @@ export async function readCatalog(luna: Luna.Client, session?: Luna.Session, cha
   return { plugins: [...best.values()].map(classify), unauthorized, hasUad2 };
 }
 
-export function answer(question: string, plugins: Plugin[]): Answer {
-  const chain = buildChain(question, plugins);
+export function answer(question: string, plugins: Plugin[], picks: Picks = {}): Answer {
+  const chain = buildChain(question, plugins, picks);
   if (chain) {
-    // The engine fills a gap with a well-known plugin to buy. Here only plugins LUNA can load count.
-    const items = chain.steps.filter((s) => s.plugin.isInstalled);
-    const missing = chain.steps.filter((s) => !s.plugin.isInstalled).map((s) => s.purpose);
-    return items.length ? { title: chain.title, items, missing } : { items, problem: `None of the plugins available here fit a ${chain.title.toLowerCase()}.` };
+    const { title, steps: items, missing } = chain;
+    return items.length ? { title, items, missing } : { items, problem: `None of the plugins available here fit a ${chain.title.toLowerCase()}.` };
   }
   if (isChainAsked(interpret(question))) return { items: [], problem: UNCLEAR_CHAIN };
-  const items = suggest(question, plugins).map((plugin) => ({ plugin }));
-  return items.length ? { items } : { items, problem: 'Nothing here fits that. Try a sound or a job, such as “warm tape saturation” or “muddy vocal”.' };
+  const options = suggest(question, plugins);
+  const items = options.map((plugin) => ({ plugin, options }));
+  return items.length ? { items } : { items, offer: chainFor(question), problem: 'Nothing here fits that. Try a sound or a job, such as “warm tape saturation” or “muddy vocal”.' };
 }
 
 /** The empty slots after the last plugin, so a chain keeps its order and follows what is there. */
@@ -135,8 +146,8 @@ export function loadProblem(failed: { name: string; code: string }[]): InsertPro
 /** A plugin without a license is inserted all the same, and LUNA offers its demo. Seen: mixer.plugin_demo_not_started.uad2. */
 export const isLicensing = (code: string): boolean => /demo|licen[cs]e|authoriz/.test(code);
 
-/** Inserts the plugins in order at the end of the channel's inserts, as one undo step. */
-export async function insert(session: Luna.Session, channel: Channel, plugins: Plugin[], name: string): Promise<void> {
+/** Inserts the plugins in order at the end of the channel's inserts, as one undo step. Returns their slots. */
+export async function insert(session: Luna.Session, channel: Channel, plugins: Plugin[], name: string): Promise<Luna.Effect[]> {
   await channel.effects.load();
   await channel.effects.membersReady();
   const free = slotsAfterInserts(channel);
@@ -144,15 +155,78 @@ export async function insert(session: Luna.Session, channel: Channel, plugins: P
     const count = free.length === 1 ? '1 effect slot is' : `${free.length || 'no'} effect slots are`;
     throw new InsertProblem(`${count} free after the last plugin on ${channel.name.value ?? 'this channel'}; this needs ${plugins.length}.`);
   }
+  const slots = free.slice(0, plugins.length);
+  const broken = await load(session, channel, plugins, slots, name);
+  if (broken.length) throw loadProblem(broken);
+  // Whether a plugin is bypassed is known only once its controls are read.
+  await Promise.all(slots.map((s) => s.controls.load()));
+  return slots;
+}
+
+/** Loads each plugin into its slot, in place of what is there, as one undo step. Returns those that failed. */
+async function load(session: Luna.Session, channel: Channel, plugins: Plugin[], slots: Luna.Effect[], name: string): Promise<{ name: string; code: string }[]> {
   try {
-    await session.insertPlugins(plugins.map((p, i) => ({ channel, pluginId: p.id, slot: free[i]!.id })), { name, timeoutMs: 30_000 });
+    // Not slot.setPlugin: when a plugin doesn't load, that empties the slot in a step of its own.
+    await session.insertPlugins(plugins.map((p, i) => ({ channel, pluginId: p.id, slot: slots[i]!.id })), { name, timeoutMs: 30_000 });
+    return [];
   } catch (error) {
     const failed = plugins.flatMap((p, i) => {
-      const code = free[i]!.pluginError.value;
+      const code = slots[i]!.pluginError.value;
       return code ? [{ name: p.name, code }] : [];
     });
-    const broken = failed.filter((f) => !isLicensing(f.code));
-    if (failed.length && !broken.length) return;
-    throw broken.length ? loadProblem(broken) : error;
+    if (!failed.length) throw error;
+    return failed.filter((f) => !isLicensing(f.code));
   }
+}
+
+/** A plugin PluginFinder inserted, still in its slot or not. */
+export interface Placed {
+  channel: Channel;
+  slot: Luna.Effect;
+  options: Plugin[];
+  purpose?: string;
+  key?: string;
+}
+
+/**
+ * Which of its options the slot holds now. Undefined once the user undid the insert or put
+ * something else there; it follows undo and redo, since LUNA's slot is the only record.
+ */
+export const pluginIn = ({ slot, options }: Placed): Plugin | undefined => (slot.disposed ? undefined : options.find((p) => p.id === slot.pluginId.value));
+
+/**
+ * Calls `listener` when a slot's plugin or bypass changes. SDK 3.1.4's `slot.bypassed.onChange`
+ * misses changes of the plugin's own bypass control, so this follows that control too.
+ */
+export function followSlot(slot: Luna.Effect, listener: () => void): Luna.Unsubscribe {
+  let control: Luna.Unsubscribe | undefined;
+  const followControl = (): void => {
+    control?.();
+    const name = slot.bypassControl.value;
+    control = name ? slot.controls.get(name).value.onChange(listener) : undefined;
+  };
+  const follow = (): void => {
+    followControl();
+    listener();
+  };
+  const releases = [slot.pluginId.onChange(follow), slot.bypassControl.onChange(follow), slot.bypassed.onChange(listener)];
+  followControl();
+  return () => [...releases, control].forEach((u) => u?.());
+}
+
+/** What the arrows step through on a loaded slot. UAD-2 plugins stay out: loading them over and over crashed LUNA 3.1.4. */
+export const swapOptions = (placed: Placed): Plugin[] => {
+  const current = pluginIn(placed);
+  return placed.options.filter((p) => p.platform !== 'uad' || p === current);
+};
+
+/** The option `by` places from `current`, going around. */
+export const step = (options: Plugin[], current: Plugin, by: 1 | -1): Plugin => options[(options.indexOf(current) + by + options.length) % options.length]!;
+
+/** Replaces a placed plugin, as one undo step. */
+export async function swap(session: Luna.Session, placed: Placed, to: Plugin): Promise<void> {
+  const from = pluginIn(placed);
+  if (!from) throw new InsertProblem('That slot has changed in LUNA, so nothing was replaced.');
+  const [broken] = await load(session, placed.channel, [to], [placed.slot], `Swap ${from.name} for ${to.name}`);
+  if (broken) throw new InsertProblem(`LUNA couldn’t load ${to.name} (${broken.code}). Undo brings back ${from.name}, or try another.`);
 }

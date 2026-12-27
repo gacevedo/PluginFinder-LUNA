@@ -1,6 +1,7 @@
 // The LUNA side against Luna.MockEngine: which plugins are offered, and how picks are inserted.
 import { describe, expect, it } from 'vitest';
-import { answer, hasApollo, insert, InsertProblem, isLicensing, loadProblem, readCatalog, Uad2Off, slotsAfterInserts, stripVendor } from '../src/luna';
+import { answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, slotsAfterInserts, step, stripVendor, swap, swapOptions, Uad2Off, type Placed } from '../src/luna';
+import { forgetPicks, pluginKey, readPicks, savePicks } from '../src/memory';
 
 async function connected() {
   const engine = new Luna.MockEngine();
@@ -57,7 +58,7 @@ describe('PluginFinder in LUNA', () => {
     const { plugins } = await readCatalog(luna, session, track);
     const { title, items } = answer('vocal chain', plugins);
     expect(title).toBe('Vocal chain');
-    const picks = items.map((i) => i.plugin).filter((p) => p.isInstalled);
+    const picks = items.map((i) => i.plugin);
     await insert(session, track, picks, 'Insert vocal chain');
     await engine.settled();
     expect(loaded(track).slice(0, 6)).toEqual([
@@ -123,7 +124,7 @@ describe('PluginFinder in LUNA', () => {
     const { luna, session, track } = await connected();
     const { plugins } = await readCatalog(luna, session, track);
     const some = answer('vocal chain', plugins.filter((p) => p.name !== 'Pro-DS'));
-    expect(some.items.every((i) => i.plugin.isInstalled)).toBe(true);
+    expect(some.items).toHaveLength(4);
     expect(some.missing).toEqual(['Tame sibilance']);
     const none = answer('vocal chain', []);
     expect(none.title).toBeUndefined();
@@ -134,5 +135,94 @@ describe('PluginFinder in LUNA', () => {
   it('strips vendor names only at a word boundary', () => {
     expect(stripVendor('FabFilter Pro-Q 4', 'FabFilter')).toBe('Pro-Q 4');
     expect(stripVendor('Wavesfactory Cassette', 'Waves')).toBe('Wavesfactory Cassette');
+  });
+});
+
+describe('swapping an inserted plugin', () => {
+  async function inserted() {
+    const all = await connected();
+    const { engine, luna, session, track } = all;
+    const { plugins } = await readCatalog(luna, session, track);
+    const named = (name: string) => plugins.find((p) => p.name === name)!;
+    const options = ['Pro-Q 4', 'Pro-DS', 'UAD Studer A800'].map(named);
+    const [slot] = await insert(session, track, [options[0]!], 'Insert');
+    await engine.settled();
+    const placed: Placed = { channel: track, slot: slot!, options };
+    return { ...all, options, placed };
+  }
+
+  it('replaces it in its slot, as one undo step', async () => {
+    const { engine, session, track, options, placed } = await inserted();
+    engine.transactions.length = 0;
+    await swap(session, placed, options[1]!);
+    await engine.settled();
+    expect(loaded(track).slice(0, 2)).toEqual([options[1]!.id, null]);
+    expect(pluginIn(placed)).toBe(options[1]);
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('knows when it is bypassed, also after a swap', async () => {
+    const { session, options, placed } = await inserted();
+    const seen: (boolean | undefined)[] = [];
+    const release = followSlot(placed.slot, () => seen.push(placed.slot.bypassed.value));
+    expect(placed.slot.bypassed.value).toBe(false);
+    await placed.slot.setBypassed(true);
+    await Luna.settle(() => seen.at(-1) === true, 'the listener hears of it');
+    await placed.slot.setBypassed(false);
+    await Luna.settle(() => seen.at(-1) === false, 'the listener hears of it');
+    await swap(session, placed, options[1]!);
+    await placed.slot.setBypassed(true);
+    await Luna.settle(() => seen.at(-1) === true, 'the listener hears of it');
+    release();
+  });
+
+  it('steps around the options, past UAD-2 plugins', async () => {
+    const { options, placed } = await inserted();
+    const offered = swapOptions(placed);
+    expect(offered).toEqual(options.slice(0, 2));
+    expect(step(offered, options[0]!, 1)).toBe(options[1]);
+    expect(step(offered, options[1]!, 1)).toBe(options[0]);
+    expect(step(offered, options[0]!, -1)).toBe(options[1]);
+  });
+
+  it('never replaces what the user put there', async () => {
+    const { engine, session, track, options, placed } = await inserted();
+    await placed.slot.setPlugin('uaudio_pure_plate');
+    await engine.settled();
+    expect(pluginIn(placed)).toBeUndefined();
+    await expect(swap(session, placed, options[1]!)).rejects.toThrow('changed in LUNA');
+    expect(loaded(track)[0]).toBe('uaudio_pure_plate');
+    await placed.slot.clear();
+    await engine.settled();
+    expect(pluginIn(placed)).toBeUndefined();
+  });
+
+  it('says what undo brings back when the other one does not load', async () => {
+    const { session, options, placed } = await inserted();
+    const gone = { ...options[1]!, id: 'com.gone.au.aufx_gone', name: 'Gone' };
+    await expect(swap(session, placed, gone)).rejects.toThrow('LUNA couldn’t load Gone (mixer.missing_plug-in). Undo brings back Pro-Q 4, or try another.');
+  });
+});
+
+describe('remembered picks', () => {
+  it('keeps picks in LUNA’s storage, and forgets a step set back to the first pick', async () => {
+    const { luna, session, track } = await connected();
+    const store = luna.storage.context('test.pluginfinder');
+    const { plugins } = await readCatalog(luna, session, track);
+    const [a, b] = plugins as [typeof plugins[0], typeof plugins[0]];
+    expect(await readPicks(store)).toEqual({});
+    await savePicks(store, [{ key: 'x', plugin: a, isDefault: false }]);
+    await savePicks(store, [{ key: 'y', plugin: b, isDefault: false }]);
+    expect(await readPicks(store)).toEqual({ x: pluginKey(a), y: pluginKey(b) });
+    await savePicks(store, [{ key: 'x', plugin: b, isDefault: true }]);
+    expect(await readPicks(store)).toEqual({ y: pluginKey(b) });
+    await forgetPicks(store);
+    expect(await readPicks(store)).toEqual({});
+  });
+
+  it('ignores storage it does not understand', async () => {
+    const store = { get: async () => ({ x: 3, y: 'a||b' }) as never, set: async () => {} };
+    expect(await readPicks(store)).toEqual({ y: 'a||b' });
+    expect(await readPicks({ ...store, get: async () => ['x'] as never })).toEqual({});
   });
 });

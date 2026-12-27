@@ -1,7 +1,7 @@
 // Against a running LUNA with a session open: npm run test:live. Works only on tracks and a bus it
 // makes and deletes again; their steps stay in the session's undo history, so use a throwaway session.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { answer, hasApollo, insert, readCatalog, type Channel } from '../../src/luna';
+import { answer, hasApollo, insert, pluginIn, readCatalog, step, swap, swapOptions, type Channel } from '../../src/luna';
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -70,6 +70,26 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     await new Promise((r) => setTimeout(r, 3000));
     await session.undo();
     await Luna.settle(() => loaded(track!).length === 0, 'the UAD-2 plugin is undone');
+  });
+
+  it('swaps an inserted plugin, and one undo brings it back', async () => {
+    const [track] = await session.newTrack({ name: 'PF test swap', stemFormat: 'stereo' });
+    made.tracks.push(track!.id);
+    await track!.effects.load();
+    await track!.effects.membersReady();
+    const { plugins } = await readCatalog(luna, session, track, false);
+    const { items } = answer('vocal chain', plugins);
+    const slots = await insert(session, track!, items.map((i) => i.plugin), 'Insert vocal chain');
+    const at = items.findIndex((i) => i.options.length > 1);
+    const placed = { ...items[at]!, channel: track!, slot: slots[at]! };
+    const from = pluginIn(placed)!;
+    const to = step(swapOptions(placed), from, 1);
+    const before = await entries();
+    await swap(session, placed, to);
+    expect(loaded(track!)).toEqual(items.map((i, n) => (n === at ? to.id : i.plugin.id)));
+    expect((await entries()).slice(before.length)).toEqual([`Swap ${from.name} for ${to.name}`]);
+    await session.undo();
+    await Luna.settle(() => pluginIn(placed) === from, 'one undo brings the first plugin back');
   });
 
   it('inserts one plugin after the last one, and refuses a chain without room', async () => {

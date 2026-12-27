@@ -1,29 +1,33 @@
-// Ported from PluginFinder's KnowledgeBase.swift. src/data/KnowledgeBase.json is a copy of
-// PluginFinder's: change it there, then run `npm run sync`.
+// Reads src/data/KnowledgeBase.json: what PluginFinder knows about plugins, hardware, problems and
+// chains. It began as the PluginFinder Mac app's, and is now this project's own.
 import json from '../data/KnowledgeBase.json';
 import type { Category, Character } from './types';
 import { isNumeric, matchKey, NamePhrase, nameWords } from './words';
 
 export interface Hardware { name: string; match: NamePhrase[]; categories: Category[]; character: Character[]; goodFor: string[]; isUnit: boolean }
 export interface Entry {
-  vendor?: string; names: string[][]; titles: string[]; categories: Category[]; character: Character[];
-  emulates: string[]; goodFor: string[]; isPopular: boolean;
+  vendor?: string; names: string[][]; categories: Category[]; character: Character[];
+  emulates: string[]; goodFor: string[];
 }
-export interface Problem { words: string[]; category: Category; prefer: Character[] }
+export interface Problem {
+  words: string[]; category: Category; prefer: Character[];
+  /** Only these words, not their stems: "thin" isn't "thing", nor "slapback" a "slap bass". */
+  isExact: boolean;
+  /** The job to look for in a plugin's `goodFor`, when the question's own word isn't one. */
+  job?: string;
+}
 export interface RecipeStep {
   category: Category; purpose: string; prefer: Character[]; job?: string; takesCharacter: boolean; isOptional: boolean;
   onlyFor: Character[]; notFor: Character[]; avoid: Character[];
 }
-export interface Recipe { title: string; words: string[]; leads: string[]; isForRecording: boolean; steps: RecipeStep[] }
+export interface Recipe { title: string; words: string[]; leads: string[]; isForRecording: boolean; isMixOnly: boolean; outranks: boolean; isVoice: boolean; steps: RecipeStep[] }
 
 interface Raw {
   hardware: { name: string; match: string[]; categories?: Category[]; character?: Character[]; goodFor?: string[]; unit?: boolean }[];
-  plugins: { vendor?: string; names?: string[]; categories?: Category[]; character?: Character[]; emulates?: string[]; goodFor?: string[]; popular?: boolean }[];
-  problems: { words: string[]; category: Category; prefer?: Character[] }[];
-  recipes: { title: string; words: string[]; leads?: string[]; recording?: boolean; steps: (Partial<RecipeStep> & { category: Category; purpose: string; optional?: boolean })[] }[];
+  plugins: { vendor?: string; names?: string[]; categories?: Category[]; character?: Character[]; emulates?: string[]; goodFor?: string[] }[];
+  problems: { words: string[]; category: Category; prefer?: Character[]; exact?: boolean; job?: string }[];
+  recipes: { title: string; words: string[]; leads?: string[]; recording?: boolean; mixOnly?: boolean; outranks?: boolean; voice?: boolean; steps: (Partial<RecipeStep> & { category: Category; purpose: string; optional?: boolean })[] }[];
   vendorAliases: Record<string, string[]>;
-  unnamedVendor?: string;
-  notSold: string[];
 }
 const raw = json as unknown as Raw;
 
@@ -32,18 +36,24 @@ export const hardware: Hardware[] = raw.hardware.map((h) => ({
   goodFor: h.goodFor ?? [], isUnit: h.unit ?? true,
 }));
 export const entries: Entry[] = raw.plugins.map((p) => ({
-  vendor: p.vendor, titles: p.names ?? [], names: (p.names ?? []).map(nameWords), categories: p.categories ?? [],
-  character: p.character ?? [], emulates: p.emulates ?? [], goodFor: p.goodFor ?? [], isPopular: p.popular ?? false,
+  vendor: p.vendor, names: (p.names ?? []).map(nameWords), categories: p.categories ?? [],
+  character: p.character ?? [], emulates: p.emulates ?? [], goodFor: p.goodFor ?? [],
 }));
-export const problems: Problem[] = raw.problems.map((p) => ({ prefer: [], ...p }));
+export const problems: Problem[] = raw.problems.map((p) => ({
+  words: p.words, category: p.category, prefer: p.prefer ?? [], isExact: p.exact ?? false, job: p.job,
+}));
 export const recipes: Recipe[] = raw.recipes.map((r) => ({
   title: r.title, words: r.words, leads: r.leads ?? [], isForRecording: r.recording ?? false,
+  isMixOnly: r.mixOnly ?? false, outranks: r.outranks ?? false, isVoice: r.voice ?? false,
   steps: r.steps.map((s) => ({
     category: s.category, purpose: s.purpose, prefer: s.prefer ?? [], job: s.job, takesCharacter: s.takesCharacter ?? false,
     isOptional: s.optional ?? false, onlyFor: s.onlyFor ?? [], notFor: s.notFor ?? [], avoid: s.avoid ?? [],
   })),
 }));
-export const { unnamedVendor, notSold } = raw;
+/** What a chain can be for: "vocal", "drums". */
+export const sources: ReadonlySet<string> = new Set(recipes.flatMap((r) => r.words));
+/** The ones that are a voice. */
+export const voices: ReadonlySet<string> = new Set(recipes.filter((r) => r.isVoice).flatMap((r) => r.words));
 
 const VARIANTS = new Set(['v', 'mk', 'mkii', 'mkiii', 'ii', 'iii', 'se', 'legacy', 'mono', 'stereo', 'm', 's', 'mix', 'master', 'live']);
 

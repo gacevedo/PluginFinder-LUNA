@@ -67,7 +67,6 @@ export interface Plugin {
   tags: string[];
   /** Universal Audio sells many plugins twice: for its DSP hardware (uad) and native (uadx). */
   platform?: 'uad' | 'uadx';
-  isInstalled: boolean;
   isFavorite: boolean;
   categories: Category[];
   character: Character[];
@@ -78,7 +77,7 @@ export interface Plugin {
 }
 
 export const newPlugin = (fields: Pick<Plugin, 'id' | 'name'> & Partial<Plugin>): Plugin => ({
-  tags: [], isInstalled: true, isFavorite: false, categories: [], character: [], emulates: [], goodFor: [], ...fields,
+  tags: [], isFavorite: false, categories: [], character: [], emulates: [], goodFor: [], ...fields,
 });
 
 export const intersects = <T>(a: Iterable<T>, b: readonly T[]): boolean => count(a, b) > 0;
