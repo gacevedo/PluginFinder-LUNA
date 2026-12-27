@@ -183,7 +183,7 @@ function swapPlaced(item: Placed, by: 1 | -1): void {
   });
 }
 
-/** The focused button's `data-id`, to focus it again after a render or once it is enabled. */
+/** The focused button's or checkbox's `data-id`, to focus it again after a render or once it is enabled. */
 let focused: string | undefined;
 
 function button(id: string, text: string, label: string, action: () => void, isEnabled = true): HTMLButtonElement {
@@ -196,28 +196,60 @@ function button(id: string, text: string, label: string, action: () => void, isE
   return el;
 }
 
-function arrows(id: string, what: string, move: (by: 1 | -1) => void): HTMLElement {
+const ICONS = {
+  power: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v5.4M4.6 3.8a5.2 5.2 0 1 0 6.8 0"/></svg>',
+  open: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 8 8M6.5 3.5h-4v10h10v-4"/></svg>',
+};
+function iconButton(id: string, icon: keyof typeof ICONS, label: string, action: () => void): HTMLButtonElement {
+  const el = button(id, '', label, action, !isBusy);
+  el.classList.add('icon', icon);
+  el.innerHTML = ICONS[icon];
+  return el;
+}
+
+function checkbox(id: string, isOn: boolean, change: (isOn: boolean) => void): HTMLInputElement {
+  const el = make('input', '');
+  el.type = 'checkbox';
+  el.id = el.dataset.id = id;
+  el.checked = isOn;
+  el.disabled = isBusy;
+  el.onchange = () => change(el.checked);
+  return el;
+}
+
+/** Previous and next, with which of the options this one is between them. */
+function arrows(id: string, what: string, plugin: Plugin, options: Plugin[], move: (by: 1 | -1) => void): HTMLElement {
   const el = make('div', 'arrows');
+  const count = make('span', 'count', `${options.indexOf(plugin) + 1}/${options.length}`);
+  count.title = `Plugin ${options.indexOf(plugin) + 1} of ${options.length} for ${what}`;
   el.append(
     button(`${id} previous`, '‹', `Previous plugin for ${what}`, () => move(-1), !isBusy),
+    count,
     button(`${id} next`, '›', `Next plugin for ${what}`, () => move(1), !isBusy),
   );
   return el;
 }
 
-function pluginRow(plugin: Plugin, options: Plugin[], purpose: string | undefined, isOwnPick: boolean, where = ''): { row: HTMLElement; controls: HTMLElement } {
+interface Row { row: HTMLElement; text: HTMLElement; step: HTMLLabelElement; controls: HTMLElement }
+
+/** A step of a chain shows its purpose, and what the plugin is like only when pointed at. */
+function pluginRow(plugin: Plugin, purpose?: string, notes: string[] = []): Row {
   const row = make('div', 'row');
   const text = make('div', 'text');
-  text.append(make('div', 'name', `${plugin.isFavorite ? '★ ' : ''}${plugin.name}`));
-  if (purpose) text.append(make('div', 'purpose', purpose));
-  const facts = [
-    plugin.vendor, plugin.categories.map((c) => CATEGORIES[c].name).join(', '), plugin.character.slice(0, 3).map(characterName).join(', '),
-    options.length > 1 ? `${options.indexOf(plugin) + 1} of ${options.length}` : '', isOwnPick ? 'your pick' : '', where,
-  ];
-  text.append(make('div', 'facts', facts.filter(Boolean).join(' · ')));
+  const step = make('label', 'step');
+  step.append(make('div', 'name', `${plugin.isFavorite ? '★ ' : ''}${plugin.name}`));
+  const facts = [plugin.vendor, plugin.categories.map((c) => CATEGORIES[c].name).join(', '), plugin.character.slice(0, 3).map(characterName).join(', '), ...notes];
+  const all = facts.filter(Boolean).join(' · ');
+  if (purpose) {
+    step.append(make('div', 'purpose', purpose));
+    step.title = all;
+  }
+  const main = plugin.categories[0];
+  step.append(make('div', 'facts', purpose ? [plugin.vendor, main && CATEGORIES[main].name, ...notes].filter(Boolean).join(' · ') : all));
   const controls = make('div', 'controls');
+  text.append(step);
   row.append(text, controls);
-  return { row, controls };
+  return { row, text, step, controls };
 }
 
 function renderPlaced(list: HTMLElement): boolean {
@@ -226,22 +258,23 @@ function renderPlaced(list: HTMLElement): boolean {
     return plugin ? [{ item, plugin }] : [];
   });
   if (!placed || !rows.length) return false;
-  const head = make('div', 'chain');
+  const head = make('div', 'head');
   head.append(make('h2', '', placed.title), button('done', 'Done', 'Done with these plugins', finishPlaced, !isBusy));
   list.append(head);
   for (const { item, plugin } of rows) {
     const id = item.slot.path;
     const options = swapOptions(item);
-    const { row, controls } = pluginRow(plugin, item.isShared ? [] : options, item.purpose, false, item.isOnSend ? `on ${item.channel.name.value ?? 'a bus'}` : '');
+    const { row, controls } = pluginRow(plugin, item.purpose, item.isOnSend ? [`on ${item.channel.name.value ?? 'a bus'}`] : []);
     const isOff = item.slot.bypassed.value === true;
     row.classList.toggle('off', isOff);
     // Other channels may use a shared bus: changing it from here would change them too.
-    if (!item.isShared && options.length > 1) controls.append(arrows(id, item.purpose?.toLowerCase() ?? 'this slot', (by) => swapPlaced(item, by)));
-    const bypass = button(`${id} bypass`, 'Bypass', `Bypass ${plugin.name}`, () =>
-      void edit('', async () => { await item.slot.setBypassed(!isOff); return ''; }), !isBusy);
-    bypass.setAttribute('aria-pressed', String(isOff));
-    if (!item.isShared) controls.append(bypass);
-    controls.append(button(`${id} open`, 'Open', `Open ${plugin.name}`, () => void edit('', async () => { await item.slot.openEditor(); return ''; }), !isBusy));
+    if (!item.isShared) {
+      if (options.length > 1) controls.append(arrows(id, item.purpose?.toLowerCase() ?? 'this slot', plugin, options, (by) => swapPlaced(item, by)));
+      const bypass = iconButton(`${id} bypass`, 'power', `Bypass ${plugin.name}`, () => void edit('', async () => { await item.slot.setBypassed(!isOff); return ''; }));
+      bypass.setAttribute('aria-pressed', String(isOff));
+      controls.append(bypass);
+    }
+    controls.append(iconButton(`${id} open`, 'open', `Open ${plugin.name}`, () => void edit('', async () => { await item.slot.openEditor(); return ''; })));
     list.append(row);
   }
   return placed.isChain;
@@ -259,9 +292,9 @@ function render(): void {
   $('forget').hidden = !Object.keys(picks).length;
   const isChainPlaced = renderPlaced(list);
   $('target').hidden = isChainPlaced;
-  $('sends-option').hidden = isChainPlaced || !target || !canSend(target) || !shown?.items.some((i) => isSpace(categoryOf(i)));
+  list.className = isChainPlaced || shown?.title ? 'steps' : '';
   if (shown && !isChainPlaced) renderAnswer(list, shown, !!target && !isBusy);
-  const again = focused === undefined ? undefined : [...document.querySelectorAll<HTMLButtonElement>('[data-id]')].find((b) => b.dataset.id === focused);
+  const again = focused === undefined ? undefined : [...document.querySelectorAll<HTMLButtonElement | HTMLInputElement>('[data-id]')].find((b) => b.dataset.id === focused);
   if (again && !again.disabled) again.focus();
 }
 
@@ -278,22 +311,37 @@ function renderExamples(target: Channel | undefined): void {
   }));
 }
 
-/** Where a reverb or delay goes: "on Reverb", a bus that has it already, or "on a new bus". */
-function sendFor(item: Item, plugin: Plugin): string {
+/** The bus a reverb or delay would share, by name, when one has it already. */
+function busFor(plugin: Plugin): string | undefined {
   const target = channel();
-  if (!session || !target || !goesOnSend(item)) return '';
-  const bus = busWith(session, target, plugin);
-  return bus ? `on ${bus.name.value ?? 'a bus'}` : 'on a new bus';
+  const bus = session && target ? busWith(session, target, plugin) : undefined;
+  return bus && (bus.name.value ?? 'a bus');
+}
+
+/** One setting for every reverb and delay, so only one of these is ever shown. */
+function sendOption(text: string): HTMLElement {
+  const el = make('label', 'sends');
+  el.append(checkbox('sends', isOnSends, (isOn) => {
+    isOnSends = isOn;
+    render();
+    saveOnSends(store, isOn).catch((e: unknown) => say(problemText(e), 'error'));
+  }), text);
+  return el;
 }
 
 function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer }: Answer, canInsert: boolean): void {
+  const wanted = title ? items.filter((i) => !isLeftOut(i)) : items;
+  const target = channel();
+  const spaces = target && canSend(target) ? wanted.filter((i) => isSpace(categoryOf(i))) : [];
   if (title) {
-    const head = make('div', 'chain');
-    const wanted = items.filter((i) => !isLeftOut(i));
-    const all = button('insert chain', 'Insert chain', 'Insert chain', () => insertItems(wanted, title), canInsert && wanted.length > 0);
+    const head = make('div', 'head');
+    const count = wanted.length;
+    const all = button('insert chain', count ? `Insert ${count}` : 'Insert', count === 1 ? 'Insert 1 plugin' : `Insert ${count} plugins`, () => insertItems(wanted, title), canInsert && count > 0);
     all.className = 'primary';
     head.append(make('h2', '', title), all);
     list.append(head);
+  } else if (spaces.length) {
+    list.append(sendOption('Put reverb and delay on a send'));
   }
   if (problem) list.append(make('p', 'problem', problem));
   if (offer) {
@@ -304,27 +352,39 @@ function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer
   items.forEach((item, i) => {
     const { purpose, options, key } = item;
     const plugin = chosen(item);
-    const isOwnPick = key !== undefined && picks[key] === pluginKey(plugin);
-    const { row, controls } = pluginRow(plugin, title ? options : [], purpose && `${i + 1}. ${purpose}`, isOwnPick, sendFor(item, plugin));
-    const there = done.get(item);
-    if (there) row.querySelector('.text')!.append(make('div', 'there', `Already there: ${there.name}`));
-    if (title && purpose) {
-      const isSkipped = isLeftOut(item);
-      row.classList.toggle('off', isSkipped);
-      if (!isSkipped && options.length > 1) {
-        controls.append(arrows(purpose, purpose.toLowerCase(), (by) => {
-          swapped.set(purpose, pluginKey(step(options, plugin, by)));
-          render();
-        }));
-      }
-      const skip = button(`${purpose} skip`, 'Skip', `Leave out: ${purpose.toLowerCase()}`, () => {
-        leftOut.set(purpose, !isSkipped);
-        render();
-      }, !isBusy);
-      skip.setAttribute('aria-pressed', String(isSkipped));
-      controls.append(skip);
+    const notes = key !== undefined && picks[key] === pluginKey(plugin) ? ['your pick'] : [];
+    const isStep = title !== undefined && purpose !== undefined;
+    const bus = goesOnSend(item) ? busFor(plugin) : undefined;
+    if (!isStep && goesOnSend(item)) notes.push(bus ? `on ${bus}` : 'on a new bus');
+    const { row, text, step: label, controls } = pluginRow(plugin, isStep ? purpose : undefined, notes);
+    if (!isStep) {
+      const el = button(`insert ${plugin.id}`, 'Insert', `Insert ${plugin.name}`, () => insertItems([item]), canInsert);
+      el.className = 'insert';
+      controls.append(el);
+      list.append(row);
+      return;
     }
-    controls.append(button(`insert ${purpose ?? plugin.id}`, 'Insert', `Insert ${plugin.name}`, () => insertItems([item]), canInsert));
+    const isIncluded = !isLeftOut(item);
+    row.classList.toggle('off', !isIncluded);
+    const include = checkbox(`include-${i}`, isIncluded, (isOn) => {
+      leftOut.set(purpose, !isOn);
+      render();
+    });
+    include.setAttribute('aria-label', `Include ${plugin.name}: ${purpose.toLowerCase()}`);
+    label.htmlFor = include.id;
+    row.prepend(include);
+    const there = done.get(item);
+    if (there) label.querySelector('.facts')!.replaceWith(make('div', 'there', `Already there: ${there.name}`));
+    if (item === spaces[0]) {
+      const where = !isOnSends ? '' : bus ? ` (shares ${bus})` : ' (new bus)';
+      text.append(sendOption(spaces.length > 1 ? 'Reverb and delay on sends' : `On a send${where}`));
+    }
+    if (options.length > 1) {
+      controls.append(arrows(purpose, purpose.toLowerCase(), plugin, options, (by) => {
+        swapped.set(purpose, pluginKey(step(options, plugin, by)));
+        render();
+      }));
+    }
     list.append(row);
   });
   if (missing?.length) list.append(make('p', 'problem', `No plugin available here for: ${missing.join(', ').toLowerCase()}.`));
@@ -374,7 +434,6 @@ async function connect(): Promise<void> {
   try {
     picks = await readPicks(store);
     isOnSends = await readOnSends(store);
-    $<HTMLInputElement>('sends').checked = isOnSends;
   } catch (error) {
     console.error(error); // only what was remembered is missing
   }
@@ -419,11 +478,6 @@ $('forget').onclick = () =>
     void ask();
     return 'Forgot the plugins you swapped in.';
   });
-$<HTMLInputElement>('sends').onchange = (event) => {
-  isOnSends = (event.target as HTMLInputElement).checked;
-  render();
-  saveOnSends(store, isOnSends).catch((e: unknown) => say(problemText(e), 'error'));
-};
 // However the field is emptied, go back to the examples.
 $('question').addEventListener('input', () => {
   if (!$<HTMLInputElement>('question').value.trim()) submit('');

@@ -9,7 +9,7 @@ Describe a sound, a problem or a whole chain in plain words. PluginFinder picks 
 - **Build a whole chain.** Ask for a vocal, drum bus, bass, guitar, piano or mastering chain and insert it with one click.
 - **Compare plugins while you listen.** Step through alternatives in place as your song plays, and bypass or open any of them.
 - **Works with what's already there.** New plugins go where they belong on the channel, and a chain leaves out steps that one of your plugins does already.
-- **Reverb and delay on sends.** Turn it on once, and PluginFinder makes the bus and the send, or shares a bus that has the same plugin.
+- **Reverb and delay on sends.** Tick **On a send** once, and PluginFinder makes the bus and the send, or shares a bus that has the same plugin.
 - **It remembers your picks.** The next time you ask for that chain, it starts with the plugins you swapped in.
 - **Only plugins you can use.** Suggestions come from what LUNA offers for the selected track or bus.
 - **Private.** Everything runs on your computer. It uses no AI service, makes no network requests and collects nothing.
@@ -27,9 +27,9 @@ Questions are understood in English only.
 
 1. Select a track or bus.
 2. Type what you need and press Return, or click an example. The examples suit the track, going by its name or the instrument LUNA detects.
-3. For a chain, use **‹ ›** to try another plugin for a step, or **Skip** to leave the step out. To add a step marked **Already there** anyway, click **Skip** to turn it off.
-4. Click **Insert chain** for all of it, or **Insert** for one plugin.
-5. Press play, then use **‹ ›** to swap a plugin in place, or **Bypass** or **Open** it. Click **Done** to go back.
+3. For a chain, use **‹ ›** to try another plugin for a step, and untick the steps you don't want. A step marked **Already there** starts unticked; tick it to add it anyway.
+4. Click the yellow **Insert** button for the ticked steps. If the answer is a list of plugins instead, click **Insert** next to the one you want.
+5. Press play, then use **‹ ›** to swap a plugin in place, or use the icons next to it to bypass or open it. Click **Done** to go back.
 
 To forget the plugins you swapped in, click **Forget my picks**.
 
