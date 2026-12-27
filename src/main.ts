@@ -341,7 +341,7 @@ function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer
     head.append(make('h2', '', title), all);
     list.append(head);
   } else if (spaces.length) {
-    list.append(sendOption('Put reverb and delay on a send'));
+    list.append(sendOption(spaces.length === items.length ? 'On a send' : 'Reverb and delay on a send'));
   }
   if (problem) list.append(make('p', 'problem', problem));
   if (offer) {
@@ -355,7 +355,7 @@ function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer
     const notes = key !== undefined && picks[key] === pluginKey(plugin) ? ['your pick'] : [];
     const isStep = title !== undefined && purpose !== undefined;
     const bus = goesOnSend(item) ? busFor(plugin) : undefined;
-    if (!isStep && goesOnSend(item)) notes.push(bus ? `on ${bus}` : 'on a new bus');
+    if (!isStep && goesOnSend(item)) notes.push(bus ? `shares ${bus}` : 'new bus');
     const { row, text, step: label, controls } = pluginRow(plugin, isStep ? purpose : undefined, notes);
     if (!isStep) {
       const el = button(`insert ${plugin.id}`, 'Insert', `Insert ${plugin.name}`, () => insertItems([item]), canInsert);
@@ -377,7 +377,7 @@ function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer
     if (there) label.querySelector('.facts')!.replaceWith(make('div', 'there', `Already there: ${there.name}`));
     if (item === spaces[0]) {
       const where = !isOnSends ? '' : bus ? ` (shares ${bus})` : ' (new bus)';
-      text.append(sendOption(spaces.length > 1 ? 'Reverb and delay on sends' : `On a send${where}`));
+      text.append(sendOption(spaces.length > 1 ? 'Reverb and delay on a send' : `On a send${where}`));
     }
     if (options.length > 1) {
       controls.append(arrows(purpose, purpose.toLowerCase(), plugin, options, (by) => {
