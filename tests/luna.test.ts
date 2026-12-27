@@ -1,6 +1,6 @@
 // The LUNA side against Luna.MockEngine: which plugins are offered, and how picks are inserted.
 import { describe, expect, it } from 'vitest';
-import { answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, slotsAfterInserts, step, stripVendor, swap, swapOptions, Uad2Off, type Placed } from '../src/luna';
+import { answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, slotsAfterInserts, step, stripVendor, swap, swapDelay, swapOptions, Uad2Off, type Placed } from '../src/luna';
 import { forgetPicks, pluginKey, readPicks, savePicks } from '../src/memory';
 
 async function connected() {
@@ -174,6 +174,17 @@ describe('swapping an inserted plugin', () => {
     await placed.slot.setBypassed(true);
     await Luna.settle(() => seen.at(-1) === true, 'the listener hears of it');
     release();
+  });
+
+  it('spaces out swaps of Audio Units', async () => {
+    const { session, options, placed } = await inserted();
+    const au = options[0]!.id;
+    expect(swapDelay(placed.slot, [au])).toBe(0);
+    await swap(session, placed, options[1]!);
+    const now = Date.now();
+    expect(swapDelay(placed.slot, [au, 'com.x.vst3.y'], now)).toBeGreaterThan(2000);
+    expect(swapDelay(placed.slot, ['com.x.vst3.x', 'com.x.vst3.y'], now)).toBe(0);
+    expect(swapDelay(placed.slot, [au], now + 3000)).toBe(0);
   });
 
   it('steps around the options, past UAD-2 plugins', async () => {

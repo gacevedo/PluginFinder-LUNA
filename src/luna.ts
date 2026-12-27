@@ -223,10 +223,29 @@ export const swapOptions = (placed: Placed): Plugin[] => {
 /** The option `by` places from `current`, going around. */
 export const step = (options: Plugin[], current: Plugin, by: 1 | -1): Plugin => options[(options.indexOf(current) + by + options.length) % options.length]!;
 
+const lastSwaps = new WeakMap<Luna.Effect, number>();
+/**
+ * How long to hold a swap back. Swapping Audio Units in one slot back to back has crashed LUNA;
+ * with 1.5 to 3 seconds in between it is rarer (the SDK's docs/EVIDENCE.md, fact 265).
+ */
+export function swapDelay(slot: Luna.Effect, ids: string[], now = Date.now()): number {
+  const last = lastSwaps.get(slot);
+  if (last === undefined || !ids.some((id) => Luna.pluginFormat(id) === 'au')) return 0;
+  return Math.max(0, last + 2500 - now);
+}
+
 /** Replaces a placed plugin, as one undo step. */
 export async function swap(session: Luna.Session, placed: Placed, to: Plugin): Promise<void> {
-  const from = pluginIn(placed);
+  const before = pluginIn(placed);
+  const delay = before ? swapDelay(placed.slot, [before.id, to.id]) : 0;
+  if (delay) await new Promise((r) => setTimeout(r, delay));
+  const from = pluginIn(placed); // the user may have changed it meanwhile
   if (!from) throw new InsertProblem('That slot has changed in LUNA, so nothing was replaced.');
-  const [broken] = await load(session, placed.channel, [to], [placed.slot], `Swap ${from.name} for ${to.name}`);
+  let broken;
+  try {
+    [broken] = await load(session, placed.channel, [to], [placed.slot], `Swap ${from.name} for ${to.name}`);
+  } finally {
+    lastSwaps.set(placed.slot, Date.now());
+  }
   if (broken) throw new InsertProblem(`LUNA couldn’t load ${to.name} (${broken.code}). Undo brings back ${from.name}, or try another.`);
 }
