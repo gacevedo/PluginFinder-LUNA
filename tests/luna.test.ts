@@ -1,7 +1,7 @@
 // The LUNA side against Luna.MockEngine: which plugins are offered, and how picks are inserted.
 import { describe, expect, it } from 'vitest';
 import { sendsOf, sendsTo, stepsDone } from '../src/channel';
-import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, step, swap, swapDelay, swapOptions, Uad2Off, wetControl, type Placed } from '../src/luna';
+import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, step, swap, swapDelay, swapOptions, Uad2Off, wetControl, wetSwitch, type Placed } from '../src/luna';
 import { stripVendor } from '../src/names';
 import { forgetPicks, pluginKey, readPicks, savePicks } from '../src/memory';
 
@@ -315,6 +315,11 @@ describe('sends', () => {
     const { items } = answer('vocal chain', plugins);
     const done = stepsDone(luna, session, track, items);
     expect(items.flatMap((i) => (done.has(i) ? [[i.purpose, done.get(i)!.name]] : []))).toEqual([['Cut rumble and mud', 'Pro-Q 4'], ['Add space', 'Pure Plate Reverb']]);
+  });
+
+  it('takes only a switch for the one that mutes the dry sound', () => {
+    const at = (...names: string[]) => wetSwitch(names.map((name) => ({ name })));
+    expect([at('Mix', 'Wet Solo'), at('DELAY: Wet Mix', 'DELAY: Wet Only'), at('Decay', 'Mix')]).toEqual([1, 1, -1]);
   });
 
   it.each([

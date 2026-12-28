@@ -49,8 +49,8 @@ To remove it, open **Settings > Add Ons** in LUNA.
 ## Good to know
 
 - **Where plugins go:** in the usual order for a channel, such as an EQ before the compressor and a limiter last. Plugins already there keep their order and settings, and move along to make room if they have to. If a chain doesn't fit, nothing is inserted.
-- **Sends:** a new send starts at −12 dB, and the plugin on its bus is set to wet only. If PluginFinder can't find the control for that, it asks you to set it.
-- **Undo:** an inserted chain is one step to undo, and so is each swap. With a reverb or delay on a send it can be two; the panel tells you. A swapped-in plugin starts with its default settings; undo brings the old one back.
+- **Sends:** a new send starts at −12 dB, and the plugin on its bus is set to wet only. If PluginFinder can't find the control for that, it asks you to set it. On the track itself, a reverb or delay keeps your dry sound.
+- **Undo:** an inserted chain is one step to undo, and so is each swap. With a reverb or delay it can be two; the panel tells you. A swapped-in plugin starts with its default settings; undo brings the old one back.
 - **Missing steps:** if none of your plugins suits a step, PluginFinder leaves it out and tells you which one.
 - **Mono and stereo:** suggestions can differ, because some plugins run on only one of them.
 - **UAD-2 plugins:** these are offered while an Apollo is connected. With other UA hardware, such as a UAD-2 Satellite, ask for something, then turn on **UAD-2 plugins** at the bottom of the panel.

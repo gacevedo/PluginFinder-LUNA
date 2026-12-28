@@ -2,7 +2,7 @@
 // makes and deletes again; their steps stay in the session's undo history, so use a throwaway session.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { busWith, loadMix, sendsTo } from '../../src/channel';
-import { SEND_LEVEL, answer, hasApollo, insert, pluginIn, readCatalog, step, swap, swapOptions, wetControl, type Channel } from '../../src/luna';
+import { SEND_LEVEL, answer, hasApollo, insert, pluginIn, readCatalog, step, swap, swapOptions, wetControl, wetSwitch, type Channel } from '../../src/luna';
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -120,6 +120,18 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     await expect(insert(luna, session, track!, [{ plugin: eq }], 'x')).rejects.toThrow('no effect slots are free');
   });
 
+  it('leaves the dry sound in when a reverb goes on the track itself', async () => {
+    const [track] = await session.newTrack({ name: 'PF test dry', stemFormat: 'stereo' });
+    made.tracks.push(track!.id);
+    const { plugins } = await readCatalog(luna, session, track, false);
+    const plate = plugins.find((p) => p.name === 'Pure Plate Reverb')!; // starts with Wet Solo on
+    const { placed, undoSteps } = await insert(luna, session, track!, [{ plugin: plate, category: 'reverb' }], 'Insert reverb');
+    const { slot } = placed[0]!;
+    expect(slot.params[wetSwitch(slot.params.map((p) => ({ name: p.name.value })))]!.normalized.value).toBe(0);
+    for (let i = 0; i < undoSteps; i++) await session.undo();
+    await Luna.settle(() => loaded(track!).length === 0, 'undo takes it out');
+  });
+
   it('puts a reverb on a send, wet only, and shares its bus with the next track', async () => {
     const tracks: Luna.Track[] = [];
     for (const name of ['PF test send 1', 'PF test send 2']) {
@@ -140,7 +152,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     const { channel: bus, slot } = first.placed[0]!;
     expect(before).not.toContain(bus.id); // or the clean-up would delete the user's bus
     made.buses.push(bus);
-    expect(await steps()).toEqual(['New Bus', 'Set to wet only'].slice(0, first.undoSteps));
+    expect(await steps()).toEqual(['New Bus', 'Set wet and dry'].slice(0, first.undoSteps));
     expect(first.notWet).toEqual([]);
     expect(slot.params[wetControl(slot.params.map((p) => ({ name: p.name.value })))]!.normalized.value).toBe(1);
     const output = tracks[0]!.outputs.byId('send_0')!;

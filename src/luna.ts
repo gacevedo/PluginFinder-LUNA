@@ -7,7 +7,7 @@ import { interpret } from './engine/question';
 import { suggest } from './engine/ranking';
 import { newPlugin, type Category, type Plugin, type PluginKind } from './engine/types';
 import { matchKey } from './engine/words';
-import { busWith, categoryOf, loadMix, sendsOf, sendsTo, slotsOf } from './channel';
+import { busWith, categoryOf, isSpace, loadMix, sendsOf, sendsTo, slotsOf } from './channel';
 import type { Picks } from './memory';
 import { platformOf, stripVendor, vendorName } from './names';
 
@@ -162,7 +162,7 @@ export interface Insertion {
 /**
  * Inserts plugins where they belong among those on the channel, moving some to make room, and puts
  * those for a send on a bus: the one that has that plugin already, or a new one. One undo step, and
- * a second one if a plugin on a send had to be set to its wet sound only.
+ * a second one if a reverb or delay had to be set to its wet sound only, or not to be.
  */
 export async function insert(luna: Luna.Client, session: Luna.Session, channel: Channel, additions: Addition[], name: string): Promise<Insertion> {
   await loadMix(session, channel);
@@ -232,8 +232,8 @@ export async function insert(luna: Luna.Client, session: Luna.Session, channel: 
   });
   // Whether a plugin is bypassed is known only once its controls are read.
   await Promise.all(placed.map((p) => p.slot.controls.load()));
-  const onNewBus = placed.flatMap((p, i) => (p.isOnSend && !p.isShared ? [{ slot: p.slot, plugin: additions[i]!.plugin }] : []));
-  const { notWet, isChanged } = await makeWet(session, onNewBus);
+  const spaces = placed.flatMap((p, i) => (isSpace(categoryOf(additions[i]!)) && !p.isShared ? [{ slot: p.slot, plugin: additions[i]!.plugin, isOnSend: p.isOnSend === true }] : []));
+  const { notWet, isChanged } = await setWet(session, spaces);
   return { placed, moved: new Map(plan.moves.map(([a, b]) => [slots[a]!, slots[b]!])), notWet, undoSteps: isChanged ? 2 : 1 };
 }
 
@@ -244,29 +244,37 @@ const freeName = (name: string, taken: ReadonlySet<string | undefined>): string 
   }
 };
 
-/** The control that leaves only the wet sound: a switch for it, else the mix. "DELAY: Wet Only" is Nectar's. */
-export function wetControl(params: { name: string | undefined }[]): number {
-  const names = params.map((p) => (p.name ?? '').replace(/^.*:\s*/, '').trim());
-  const at = names.findIndex((n) => /^(\w+ )?wet (solo|only)$/i.test(n));
-  return at >= 0 ? at : names.findIndex((n) => /^((dry|wet)\s*\/?\s*(wet|dry)( mix)?|wet mix|(reverb |delay )?mix)$/i.test(n));
+interface Param { name: string | undefined }
+const plainNames = (params: Param[]): string[] => params.map((p) => (p.name ?? '').replace(/^.*:\s*/, '').trim());
+/** The switch that leaves only the wet sound. "DELAY: Wet Only" is Nectar's. */
+export const wetSwitch = (params: Param[]): number => plainNames(params).findIndex((n) => /^(\w+ )?wet (solo|only)$/i.test(n));
+/** The control that leaves only the wet sound: the switch for it, else the mix. */
+export function wetControl(params: Param[]): number {
+  const at = wetSwitch(params);
+  return at >= 0 ? at : plainNames(params).findIndex((n) => /^((dry|wet)\s*\/?\s*(wet|dry)( mix)?|wet mix|(reverb |delay )?mix)$/i.test(n));
 }
 
-/** A plugin on a send plays along with the dry channel, so its own dry sound has to go. */
-async function makeWet(session: Luna.Session, plugins: { slot: Luna.Effect; plugin: Plugin }[]): Promise<{ notWet: Plugin[]; isChanged: boolean }> {
+/**
+ * On a send, a reverb or delay plays along with the dry channel, so its own dry sound has to go.
+ * On the channel itself it has to stay: UA's reverbs start with Wet Solo on, which would mute the track's own sound.
+ */
+async function setWet(session: Luna.Session, plugins: { slot: Luna.Effect; plugin: Plugin; isOnSend: boolean }[]): Promise<{ notWet: Plugin[]; isChanged: boolean }> {
   const notWet: Plugin[] = [];
-  const controls: Luna.Control[] = [];
-  for (const { slot, plugin } of plugins) {
+  const changes: { control: Luna.Control; value: number }[] = [];
+  for (const { slot, plugin, isOnSend } of plugins) {
     const { params } = slot;
-    const control = params[wetControl(params.map((p) => ({ name: p.name.value })))];
-    if (!control) notWet.push(plugin);
-    else if (control.normalized.value !== 1) controls.push(control);
+    const names = params.map((p) => ({ name: p.name.value }));
+    const control = params[isOnSend ? wetControl(names) : wetSwitch(names)];
+    const value = isOnSend ? 1 : 0;
+    if (control && control.normalized.value !== value) changes.push({ control, value });
+    else if (!control && isOnSend) notWet.push(plugin);
   }
-  if (controls.length) {
-    await session.transaction('Set to wet only', async () => {
-      for (const c of controls) await c.normalized.set(1);
+  if (changes.length) {
+    await session.transaction('Set wet and dry', async () => {
+      for (const { control, value } of changes) await control.normalized.set(value);
     });
   }
-  return { notWet, isChanged: controls.length > 0 };
+  return { notWet, isChanged: changes.length > 0 };
 }
 
 interface Load { plugin: Plugin; slot: Luna.Effect }
@@ -357,7 +365,8 @@ export async function swap(session: Luna.Session, placed: Placed, to: Plugin): P
     lastSwaps.set(placed.slot, Date.now());
   }
   if (broken) throw new InsertProblem(`LUNA couldn’t load ${to.name} (${broken.code}). Undo brings back ${from.name}, or try another.`);
-  if (!placed.isOnSend) return { isWet: true, undoSteps: 1 };
-  const { notWet, isChanged } = await makeWet(session, [{ slot: placed.slot, plugin: to }]);
+  if (!isSpace(categoryOf({ plugin: to, category: placed.category }))) return { isWet: true, undoSteps: 1 };
+  await placed.slot.controls.load();
+  const { notWet, isChanged } = await setWet(session, [{ slot: placed.slot, plugin: to, isOnSend: placed.isOnSend === true }]);
   return { isWet: !notWet.length, undoSteps: isChanged ? 2 : 1 };
 }
