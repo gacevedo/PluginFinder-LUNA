@@ -10,6 +10,7 @@ Describe a sound, a problem or a whole chain in plain words. PluginFinder picks 
 - **Compare plugins while you listen.** Step through alternatives in place as your song plays, and bypass or open any of them.
 - **Works with what's already there.** New plugins go where they belong on the channel, and a chain leaves out steps that one of your plugins does already.
 - **Reverb and delay on sends.** Tick **On a send** once, and PluginFinder makes the bus and the send, or shares a bus that has the same plugin.
+- **Starts with a fitting preset.** If a plugin has a preset made for your source, such as a vocal preset on an LA-2A, the chain starts with it. You can choose another, or the default settings.
 - **It remembers your picks.** The next time you ask for that chain, it starts with the plugins you swapped in.
 - **Only plugins you can use.** Suggestions come from what LUNA offers for the selected track or bus.
 - **Private.** Everything runs on your computer. It uses no AI service, makes no network requests and collects nothing.
@@ -50,7 +51,8 @@ To remove it, open **Settings > Add Ons** in LUNA.
 
 - **Where plugins go:** in the usual order for a channel, such as an EQ before the compressor and a limiter last. Plugins already there keep their order and settings, and move along to make room if they have to. If a chain doesn't fit, nothing is inserted.
 - **Sends:** a new send starts at −12 dB, and the plugin on its bus is set to wet only. If PluginFinder can't find the control for that, it asks you to set it. On the track itself, a reverb or delay keeps your dry sound.
-- **Undo:** an inserted chain is one step to undo, and so is each swap. With a reverb or delay it can be two; the panel tells you. A swapped-in plugin starts with its default settings; undo brings the old one back.
+- **Presets:** PluginFinder goes by their names and tags in LUNA's preset library, so treat them as a starting point and adjust by ear. Many third-party plugins have no presets there. For an EQ it only offers them, because the right cuts depend on your recording. To always start with the default settings, turn off **Start with presets** at the bottom of the panel.
+- **Undo:** an inserted chain is one step to undo, and so is each swap. With a reverb or delay it can be two; the panel tells you. A swapped-in plugin starts with its own preset or default settings; undo brings the old one back as it was.
 - **Missing steps:** if none of your plugins suits a step, PluginFinder leaves it out and tells you which one.
 - **Mono and stereo:** suggestions can differ, because some plugins run on only one of them.
 - **UAD-2 plugins:** these are offered while an Apollo is connected. With other UA hardware, such as a UAD-2 Satellite, ask for something, then turn on **UAD-2 plugins** at the bottom of the panel.

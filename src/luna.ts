@@ -3,6 +3,7 @@
 import { buildChain, chainFor, isChainAsked, UNCLEAR_CHAIN } from './engine/chain';
 import { classify } from './engine/classifier';
 import { arrange } from './engine/placement';
+import type { Preset } from './engine/presets';
 import { interpret } from './engine/question';
 import { suggest } from './engine/ranking';
 import { newPlugin, type Category, type Plugin, type PluginKind } from './engine/types';
@@ -111,6 +112,17 @@ export function answer(question: string, plugins: Plugin[], picks: Picks = {}): 
   return items.length ? { items } : { items, offer: chainFor(question), problem: 'Nothing here fits that. Try a sound or a job, such as “warm tape saturation” or “muddy vocal”.' };
 }
 
+/** A plugin's presets, from LUNA's library. None when it can't be read: a plugin works without. */
+export async function readPresets(luna: Luna.Client, pluginId: string): Promise<Preset[]> {
+  try {
+    const rows = await luna.presets.query({ pluginId, withTags: true });
+    return rows.map((r) => ({ uid: r.uid, name: r.name, tags: r.tags, isFactory: r.factory, isFavorite: r.favorite }));
+  } catch (error) {
+    console.error(error);
+    return [];
+  }
+}
+
 /** A problem worth showing as it is. */
 export class InsertProblem extends Error {}
 /** LUNA has no UA hardware to run UAD-2 plugins on. */
@@ -138,6 +150,8 @@ export const SEND_LEVEL = -12;
 export interface Addition extends Pick<Item, 'plugin' | 'category'> {
   /** On a bus the channel sends to, instead of on the channel. */
   isOnSend?: boolean;
+  /** What it starts with, instead of its default settings. */
+  preset?: Preset;
 }
 export interface Inserted {
   channel: Channel;
@@ -185,7 +199,7 @@ export async function insert(luna: Luna.Client, session: Luna.Session, channel: 
 
   const busUids = new Map<Addition, string>();
   const base = `/sessions/${session.uid}`;
-  const loads: Load[] = inline.map((a, i) => ({ plugin: a.plugin, slot: slots[plan.added[i]!]! }));
+  const loads: Load[] = inline.map((a, i) => ({ plugin: a.plugin, preset: a.preset, slot: slots[plan.added[i]!]! }));
   // Everything here is sent without waiting for LUNA to show it: it does so after the last one.
   const prepare = async (): Promise<void> => {
     for (const [from, to] of plan.moves) {
@@ -201,7 +215,7 @@ export async function insert(luna: Luna.Client, session: Luna.Session, channel: 
         bus = made.uid;
         await luna.raw.post(`${base}/set_inserts`, {
           session_uid: session.uid, channel_uid: bus,
-          inserts: [{ insert_type: 'effect_0', plugin_id: addition.plugin.id, plugin_name: luna.plugins.byId(addition.plugin.id)?.name.value ?? addition.plugin.name }],
+          inserts: [{ insert_type: 'effect_0', plugin_id: addition.plugin.id, plugin_name: luna.plugins.byId(addition.plugin.id)?.name.value ?? addition.plugin.name, ...(addition.preset && { preset_uid: addition.preset.uid, preset_name: addition.preset.name }) }],
         });
       }
       busUids.set(addition, bus);
@@ -277,7 +291,7 @@ async function setWet(session: Luna.Session, plugins: { slot: Luna.Effect; plugi
   return { notWet, isChanged: changes.length > 0 };
 }
 
-interface Load { plugin: Plugin; slot: Luna.Effect }
+interface Load { plugin: Plugin; slot: Luna.Effect; preset?: Preset }
 
 /**
  * Loads each plugin into its slot, in place of what is there, as one undo step along with what
@@ -287,7 +301,7 @@ async function load(session: Luna.Session, loads: Load[], name: string, prepare?
   await session.transaction(name, async () => {
     await prepare?.();
     // Without waiting: when a plugin doesn't load, setPlugin would empty the slot in a step of its own.
-    for (const { slot, plugin } of loads) await slot.setPlugin(plugin.id, { wait: false });
+    for (const { slot, plugin, preset } of loads) await slot.setPlugin(plugin.id, { wait: false, ...(preset && { presetUid: preset.uid, presetName: preset.name }) });
   });
   const all = [...loads, ...((await more?.()) ?? [])];
   await Promise.all(all.map(({ slot, plugin }) => slot.waitForPlugin(30_000, plugin.id)));
@@ -303,6 +317,8 @@ export interface Placed extends Inserted {
   category?: Category;
   purpose?: string;
   key?: string;
+  /** The title of its chain, when what replaces it should start with a preset as well. */
+  presetsFor?: string;
 }
 
 /**
@@ -312,7 +328,7 @@ export interface Placed extends Inserted {
 export const pluginIn = ({ slot, options }: Placed): Plugin | undefined => (slot.disposed ? undefined : options.find((p) => p.id === slot.pluginId.value));
 
 /**
- * Calls `listener` when a slot's plugin or bypass changes. SDK 3.1.4's `slot.bypassed.onChange`
+ * Calls `listener` when a slot's plugin, preset or bypass changes. SDK 3.1.4's `slot.bypassed.onChange`
  * misses changes of the plugin's own bypass control, so this follows that control too.
  */
 export function followSlot(slot: Luna.Effect, listener: () => void): Luna.Unsubscribe {
@@ -326,7 +342,7 @@ export function followSlot(slot: Luna.Effect, listener: () => void): Luna.Unsubs
     followControl();
     listener();
   };
-  const releases = [slot.pluginId.onChange(follow), slot.bypassControl.onChange(follow), slot.bypassed.onChange(listener)];
+  const releases = [slot.pluginId.onChange(follow), slot.bypassControl.onChange(follow), slot.bypassed.onChange(listener), slot.presetName.onChange(listener)];
   followControl();
   return () => [...releases, control].forEach((u) => u?.());
 }
@@ -352,7 +368,7 @@ export function swapDelay(slot: Luna.Effect, ids: string[], now = Date.now()): n
 }
 
 /** Replaces a placed plugin, as one undo step. */
-export async function swap(session: Luna.Session, placed: Placed, to: Plugin): Promise<{ isWet: boolean; undoSteps: number }> {
+export async function swap(session: Luna.Session, placed: Placed, to: Plugin, preset?: Preset): Promise<{ isWet: boolean; undoSteps: number }> {
   const before = pluginIn(placed);
   const delay = before ? swapDelay(placed.slot, [before.id, to.id]) : 0;
   if (delay) await new Promise((r) => setTimeout(r, delay));
@@ -360,7 +376,7 @@ export async function swap(session: Luna.Session, placed: Placed, to: Plugin): P
   if (!from) throw new InsertProblem('That slot has changed in LUNA, so nothing was replaced.');
   let broken;
   try {
-    [broken] = await load(session, [{ plugin: to, slot: placed.slot }], `Swap ${from.name} for ${to.name}`);
+    [broken] = await load(session, [{ plugin: to, slot: placed.slot, preset }], `Swap ${from.name} for ${to.name}`);
   } finally {
     lastSwaps.set(placed.slot, Date.now());
   }

@@ -1,7 +1,7 @@
 // The LUNA side against Luna.MockEngine: which plugins are offered, and how picks are inserted.
 import { describe, expect, it } from 'vitest';
 import { sendsOf, sendsTo, stepsDone } from '../src/channel';
-import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, step, swap, swapDelay, swapOptions, Uad2Off, wetControl, wetSwitch, type Placed } from '../src/luna';
+import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, isLicensing, loadProblem, pluginIn, readCatalog, readPresets, step, swap, swapDelay, swapOptions, Uad2Off, wetControl, wetSwitch, type Placed } from '../src/luna';
 import { stripVendor } from '../src/names';
 import { forgetPicks, pluginKey, readPicks, savePicks } from '../src/memory';
 
@@ -83,6 +83,23 @@ describe('PluginFinder in LUNA', () => {
     expect(track.effectSlots[3]!.presetName.value).toBe('Mine');
     expect(moved.get(track.effectSlots[1]!)).toBe(track.effectSlots[3]);
     expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('starts a plugin with a preset, on the channel, on a send and when swapped in', async () => {
+    const { engine, luna, session, track } = await connected();
+    engine.addPreset('com.FabF.au.aumf_FPds', 'Vocal', { uid: 'p1', tags: ['Vocal'] });
+    engine.addPreset('uaudio_pure_plate', 'Vocal Plate', { uid: 'p2' });
+    const { plugins } = await readCatalog(luna, session, track);
+    const [deEsser, plate] = ['Pro-DS', 'Pure Plate Reverb'].map((name) => plugins.find((p) => p.name === name)!);
+    const [forDeEsser] = await readPresets(luna, deEsser!.id);
+    const [forPlate] = await readPresets(luna, plate!.id);
+    expect(forDeEsser).toMatchObject({ uid: 'p1', name: 'Vocal', tags: ['Vocal'] });
+    const { placed } = await insert(luna, session, track, [{ plugin: deEsser!, preset: forDeEsser }, { plugin: plate!, category: 'reverb', isOnSend: true, preset: forPlate }], 'x');
+    await engine.settled();
+    expect(placed.map((p) => p.slot.presetName.value)).toEqual(['Vocal', 'Vocal Plate']);
+    await swap(session, { ...placed[0]!, options: [deEsser!, plate!] }, plate!, forPlate);
+    await engine.settled();
+    expect(placed[0]!.slot.presetName.value).toBe('Vocal Plate');
   });
 
   it('refuses a chain that does not fit, and changes nothing', async () => {

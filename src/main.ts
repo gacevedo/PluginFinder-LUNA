@@ -1,10 +1,11 @@
 // DOM wiring: connects to LUNA, follows the focused channel, asks and inserts. The answers come
 // from src/engine and everything that touches LUNA is in luna.ts.
 import { busWith, categoryOf, followMix, isSpace, sendsOf, stepsDone } from './channel';
+import { fittingPresets, suggestedPreset, type Fit, type Preset } from './engine/presets';
 import { examplesFor } from './engine/tracks';
 import { CATEGORIES, characterName, type Plugin } from './engine/types';
-import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, pluginIn, readCatalog, step, swap, swapOptions, Uad2Off, type Answer, type Channel, type Item, type Placed } from './luna';
-import { forgetPicks, pluginKey, readOnSends, readPicks, saveOnSends, savePicks, type Picks, type Store } from './memory';
+import { SEND_LEVEL, answer, followSlot, hasApollo, insert, InsertProblem, pluginIn, readCatalog, readPresets, step, swap, swapOptions, Uad2Off, type Answer, type Channel, type Item, type Placed } from './luna';
+import { forgetPicks, pluginKey, readOnSends, readPicks, readUsesPresets, saveOnSends, savePicks, saveUsesPresets, type Picks, type Store } from './memory';
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -29,6 +30,11 @@ let leftOut = new Map<string, boolean>();
 /** Steps that a plugin on the channel does already. */
 let done = new Map<Item, Plugin>();
 let isOnSends = false;
+let usesPresets = true;
+/** Each plugin's presets, by its id, read when it is first shown and again after the next question. */
+let library = new Map<string, Preset[] | Promise<Preset[]>>();
+/** The presets the user chose for a step, by its purpose and the plugin's id: a uid, or '' for the default settings. */
+let chosenPresets = new Map<string, string>();
 /** What was just inserted, to try other plugins in its place. */
 let placed: { target: Channel; title: string; isChain: boolean; items: Placed[]; releases: Luna.Unsubscribe[] } | undefined;
 let isBusy = false;
@@ -61,6 +67,7 @@ async function ask(): Promise<void> {
     const { plugins, unauthorized, hasUad2 } = await readCatalog(luna, session, channel(), includesUad2);
     if (id !== asks) return;
     shown = answer(question, plugins, picks);
+    library = new Map();
     $('count').textContent = `${plugins.length} plugins${unauthorized.length ? `, ${unauthorized.length} unlicensed left out` : ''}`;
     $('uad2-option').hidden = !hasUad2;
     render();
@@ -89,6 +96,30 @@ function chosen(item: Item): Plugin {
   if (own || !item.purpose || (item.key && picks[item.key]) || !session || !target || !goesOnSend(item)) return own ?? item.plugin;
   const on = session;
   return item.options.find((p) => busWith(on, target, p)) ?? item.plugin;
+}
+
+function presetsOf(plugin: Plugin): Preset[] | Promise<Preset[]> {
+  const known = library.get(plugin.id);
+  if (known) return known;
+  const into = library;
+  const reading = readPresets(luna, plugin.id).then((presets) => {
+    into.set(plugin.id, presets);
+    if (presets.length && into === library) render();
+    return presets;
+  });
+  library.set(plugin.id, reading);
+  return reading;
+}
+
+const presetKey = (item: Item, plugin: Plugin): string => `${item.purpose}|${plugin.id}`;
+function presetFrom(fits: Fit[], item: Item, plugin: Plugin): Preset | undefined {
+  const own = chosenPresets.get(presetKey(item, plugin));
+  return own === undefined ? suggestedPreset(fits) : fits.find((f) => f.preset.uid === own)?.preset;
+}
+/** What a step's plugin starts with, once its presets are read. */
+async function startingPreset(title: string | undefined, item: Item, plugin: Plugin): Promise<Preset | undefined> {
+  if (!title || !usesPresets) return undefined;
+  return presetFrom(fittingPresets(await presetsOf(plugin), title, item.category ?? plugin.categories[0]!), item, plugin);
 }
 
 /** Runs one edit of LUNA at a time, and shows what went wrong. */
@@ -128,9 +159,14 @@ function insertItems(items: Item[], title?: string): void {
   const plugins = items.map(chosen);
   const what = plugins.length === 1 ? plugins[0]!.name : `${plugins.length} plugins`;
   void edit(`Loading ${what}…`, async () => {
-    const additions = items.map((item, i) => ({ plugin: plugins[i]!, category: item.category, isOnSend: goesOnSend(item) }));
+    const presets = await Promise.all(items.map((item, i) => startingPreset(title, item, plugins[i]!)));
+    const additions = items.map((item, i) => ({ plugin: plugins[i]!, category: item.category, isOnSend: goesOnSend(item), preset: presets[i] }));
     const { placed: slots, moved, notWet, undoSteps } = await insert(luna, on, target, additions, `Insert ${title?.toLowerCase() ?? what}`);
-    const added = items.map(({ options, category, purpose, key }, i): Placed => ({ ...slots[i]!, options, category, purpose, key }));
+    const added = items.map(({ options, category, purpose, key }, i): Placed => ({
+      ...slots[i]!, options, category, purpose, key,
+      // Whoever wanted this one at its default settings wants the others so too.
+      presetsFor: chosenPresets.get(presetKey(items[i]!, plugins[i]!)) === '' ? undefined : title,
+    }));
     placed?.items.forEach((item) => (item.slot = moved.get(item.slot) ?? item.slot));
     if (session === on) place(added, target, title);
     const note = await remember(items.flatMap((item, i) => (swapped.has(item.purpose ?? '') ? [{ item, plugin: plugins[i]! }] : [])));
@@ -167,6 +203,7 @@ function finishPlaced(): void {
   clearPlaced();
   swapped = new Map();
   leftOut = new Map();
+  chosenPresets = new Map();
   say('');
   render();
   void ask();
@@ -178,7 +215,8 @@ function swapPlaced(item: Placed, by: 1 | -1): void {
   const on = session;
   const to = step(swapOptions(item), from, by);
   void edit(`Loading ${to.name}…`, async () => {
-    const { isWet, undoSteps } = await swap(on, item, to);
+    const preset = item.presetsFor && usesPresets ? suggestedPreset(fittingPresets(await presetsOf(to), item.presetsFor, item.category ?? to.categories[0]!)) : undefined;
+    const { isWet, undoSteps } = await swap(on, item, to, preset);
     return `${to.name} replaced ${from.name}. ${undoText(undoSteps, 'brings it back')}${wetText(isWet ? [] : [to])}${await remember([{ item, plugin: to }])}`;
   });
 }
@@ -264,7 +302,7 @@ function renderPlaced(list: HTMLElement): boolean {
   for (const { item, plugin } of rows) {
     const id = item.slot.path;
     const options = swapOptions(item);
-    const { row, controls } = pluginRow(plugin, item.purpose, item.isOnSend ? [`on ${item.channel.name.value ?? 'a bus'}`] : []);
+    const { row, controls } = pluginRow(plugin, item.purpose, [item.isOnSend ? `on ${item.channel.name.value ?? 'a bus'}` : '', item.slot.presetName.value ?? '']);
     const isOff = item.slot.bypassed.value === true;
     row.classList.toggle('off', isOff);
     // Other channels may use a shared bus: changing it from here would change them too.
@@ -289,12 +327,13 @@ function render(): void {
   $('target').textContent = !session ? 'No session open' : target ? `On ${target.name.value ?? 'the focused channel'}` : 'Select a track to insert on';
   renderExamples(target);
   done = shown?.title && session && target ? stepsDone(luna, session, target, shown.items) : new Map();
+  $('presets-option').hidden = !shown?.title;
   $('forget').hidden = !Object.keys(picks).length;
   const isChainPlaced = renderPlaced(list);
   $('target').hidden = isChainPlaced;
   list.className = isChainPlaced || shown?.title ? 'steps' : '';
   if (shown && !isChainPlaced) renderAnswer(list, shown, !!target && !isBusy);
-  const again = focused === undefined ? undefined : [...document.querySelectorAll<HTMLButtonElement | HTMLInputElement>('[data-id]')].find((b) => b.dataset.id === focused);
+  const again = focused === undefined ? undefined : [...document.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('[data-id]')].find((b) => b.dataset.id === focused);
   if (again && !again.disabled) again.focus();
 }
 
@@ -316,6 +355,28 @@ function busFor(plugin: Plugin): string | undefined {
   const target = channel();
   const bus = session && target ? busWith(session, target, plugin) : undefined;
   return bus && (bus.name.value ?? 'a bus');
+}
+
+/** The preset a step starts with, to change or turn off. Undefined when none fits. */
+function presetChoice(title: string, item: Item, plugin: Plugin): HTMLElement | undefined {
+  const presets = presetsOf(plugin);
+  if (presets instanceof Promise) return undefined; // it renders again when they are read
+  const fits = fittingPresets(presets, title, item.category ?? plugin.categories[0]!);
+  if (!fits.length) return undefined;
+  const el = make('select', 'preset');
+  const id = `preset ${item.purpose}`;
+  el.dataset.id = id;
+  el.disabled = isBusy;
+  el.setAttribute('aria-label', `Preset for ${plugin.name}`);
+  el.append(new Option('Default settings', ''), ...fits.map(({ preset }) => new Option(preset.name.trim(), preset.uid)));
+  el.value = presetFrom(fits, item, plugin)?.uid ?? '';
+  el.onchange = () => {
+    chosenPresets.set(presetKey(item, plugin), el.value);
+    render();
+  };
+  const row = make('label', 'presets', 'Preset');
+  row.append(el);
+  return row;
 }
 
 /** One setting for every reverb and delay, so only one of these is ever shown. */
@@ -375,6 +436,9 @@ function renderAnswer(list: HTMLElement, { title, items, missing, problem, offer
     row.prepend(include);
     const there = done.get(item);
     if (there) label.querySelector('.facts')!.replaceWith(make('div', 'there', `Already there: ${there.name}`));
+    // A plugin on a shared bus has its settings already.
+    const preset = isIncluded && usesPresets && !bus ? presetChoice(title, item, plugin) : undefined;
+    if (preset) text.append(preset);
     if (item === spaces[0]) {
       const where = !isOnSends ? '' : bus ? ` (shares ${bus})` : ' (new bus)';
       text.append(sendOption(spaces.length > 1 ? 'Reverb and delay on a send' : `On a send${where}`));
@@ -434,6 +498,8 @@ async function connect(): Promise<void> {
   try {
     picks = await readPicks(store);
     isOnSends = await readOnSends(store);
+    usesPresets = await readUsesPresets(store);
+    $<HTMLInputElement>('presets').checked = usesPresets;
   } catch (error) {
     console.error(error); // only what was remembered is missing
   }
@@ -458,6 +524,7 @@ function submit(text: string): void {
   say('');
   swapped = new Map();
   leftOut = new Map();
+  chosenPresets = new Map();
   clearPlaced();
   if (question) return void ask();
   asks++;
@@ -471,6 +538,11 @@ $<HTMLFormElement>('ask').onsubmit = (event) => {
 };
 $<HTMLInputElement>('uad2').onchange = (event) => {
   setUad2((event.target as HTMLInputElement).checked);
+};
+$<HTMLInputElement>('presets').onchange = (event) => {
+  usesPresets = (event.target as HTMLInputElement).checked;
+  render();
+  saveUsesPresets(store, usesPresets).catch((e: unknown) => say(problemText(e), 'error'));
 };
 $('forget').onclick = () =>
   void edit('', async () => {

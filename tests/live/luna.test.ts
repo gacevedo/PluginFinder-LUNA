@@ -1,8 +1,9 @@
 // Against a running LUNA with a session open: npm run test:live. Works only on tracks and a bus it
 // makes and deletes again; their steps stay in the session's undo history, so use a throwaway session.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fittingPresets, suggestedPreset } from '../../src/engine/presets';
 import { busWith, loadMix, sendsTo } from '../../src/channel';
-import { SEND_LEVEL, answer, hasApollo, insert, pluginIn, readCatalog, step, swap, swapOptions, wetControl, wetSwitch, type Channel } from '../../src/luna';
+import { SEND_LEVEL, answer, hasApollo, insert, pluginIn, readCatalog, readPresets, step, swap, swapOptions, wetControl, wetSwitch, type Channel } from '../../src/luna';
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -45,11 +46,11 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     expect(picks.length).toBeGreaterThan(1);
     await new Promise((r) => setTimeout(r, 600));
     const steps = stepsFrom();
-    await insert(luna, session, channel, picks.map((plugin) => ({ plugin })), `Insert ${title!.toLowerCase()}`);
+    const { undoSteps } = await insert(luna, session, channel, items, `Insert ${title!.toLowerCase()}`);
     expect(loaded(channel)).toEqual(picks.map((p) => p.id));
-    expect(await steps()).toEqual([`Insert ${title!.toLowerCase()}`]);
-    await session.undo();
-    await Luna.settle(() => loaded(channel).length === 0, 'one undo empties the inserts');
+    expect(await steps()).toEqual([`Insert ${title!.toLowerCase()}`, 'Set wet and dry'].slice(0, undoSteps));
+    for (let i = 0; i < undoSteps; i++) await session.undo();
+    await Luna.settle(() => loaded(channel).length === 0, 'undo empties the inserts');
   }
 
   it.each(['mono', 'stereo'] as const)('inserts a vocal chain on a %s track, undone in one step', async (stemFormat) => {
@@ -58,7 +59,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     await chainAndUndo(track!, 'vocal chain');
   });
 
-  it('inserts a chain on a bus, undone in one step', async () => {
+  it('inserts a chain on a bus, and undoes it', async () => {
     made.buses.push(await session.newBus({ name: 'PF test bus' }));
     await chainAndUndo(made.buses[0]!, 'drum bus chain');
   });
@@ -118,6 +119,22 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     expect(loaded(track!)).toEqual([...Array(6).fill(eq.id), pick.id, pick.id]);
     expect(await steps()).toEqual(['Insert before the reverbs']);
     await expect(insert(luna, session, track!, [{ plugin: eq }], 'x')).rejects.toThrow('no effect slots are free');
+  });
+
+  it('starts plugins with a preset, in the same undo step, also when swapped', async () => {
+    const [track] = await session.newTrack({ name: 'PF test preset', stemFormat: 'stereo' });
+    made.tracks.push(track!.id);
+    const { plugins } = await readCatalog(luna, session, track, false);
+    const options = ['LA-2A Tube Compressor', '1176AE Compressor'].map((name) => plugins.find((p) => p.name === name)!);
+    const presets = await Promise.all(options.map(async (p) => suggestedPreset(fittingPresets(await readPresets(luna, p.id), 'Vocal chain', 'compressor'))!));
+    console.log('presets', presets.map((p) => p.name).join(', '));
+    const { placed, undoSteps } = await insert(luna, session, track!, [{ plugin: options[0]!, category: 'compressor', preset: presets[0] }], 'Insert');
+    const item = { ...placed[0]!, options, category: 'compressor' as const };
+    expect([item.slot.presetName.value, undoSteps]).toEqual([presets[0]!.name, 1]);
+    await swap(session, item, options[1]!, presets[1]);
+    expect(item.slot.presetName.value).toBe(presets[1]!.name);
+    await session.undo();
+    await Luna.settle(() => item.slot.presetName.value === presets[0]!.name, 'undo brings the preset back too');
   });
 
   it('leaves the dry sound in when a reverb goes on the track itself', async () => {

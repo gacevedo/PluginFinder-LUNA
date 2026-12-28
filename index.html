@@ -51,8 +51,12 @@
     #message.done { color: #9fd89a; }
     #side { color: var(--dim); font-size: 12px; text-align: right; }
     .link { background: none; border: 0; padding: 0; color: var(--dim); text-decoration: underline; }
-    #uad2-option { display: block; }
-    #uad2 { vertical-align: -2px; }
+    #uad2-option, #presets-option { display: block; }
+    #uad2, #presets { vertical-align: -2px; }
+    .presets { display: flex; align-items: center; gap: 2px; margin-top: 2px; color: var(--dim); font-size: 12px; }
+    .preset { min-width: 0; padding: 1px 2px; font: inherit; font-size: 12px; color: var(--text); background: none; border: 1px solid transparent; border-radius: 4px; text-overflow: ellipsis; cursor: pointer; }
+    .preset:hover:enabled { background: var(--raised); border-color: var(--line); }
+    .preset option { background: var(--raised); }
     .sends { display: flex; align-items: center; gap: 6px; width: fit-content; padding: 4px 0; cursor: pointer; }
   </style>
 </head>
@@ -63,7 +67,7 @@
     <div id="examples"></div>
     <div id="results"></div>
   </main>
-  <footer><div id="message" role="status"></div><div id="side"><div id="count"></div><button id="forget" class="link" hidden>Forget my picks</button><label id="uad2-option" hidden><input id="uad2" type="checkbox" checked> UAD-2 plugins</label></div></footer>
+  <footer><div id="message" role="status"></div><div id="side"><div id="count"></div><button id="forget" class="link" hidden>Forget my picks</button><label id="presets-option" hidden><input id="presets" type="checkbox" checked> Start with presets</label><label id="uad2-option" hidden><input id="uad2" type="checkbox" checked> UAD-2 plugins</label></div></footer>
   <script src="vendor/luna.global.js"></script>
   <!-- Built from src/ by npm run build: one classic script, never a module script. -->
   <script src="dist/main.js"></script>

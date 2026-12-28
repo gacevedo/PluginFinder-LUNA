@@ -18,7 +18,7 @@ Keep the SDK outside this folder: LUNA would list its example Add Ons along with
 
 - `src/engine/`: decides what to suggest. It began as a port of the [PluginFinder](https://github.com/gacevedo/PluginFinder)
   Mac app and now goes its own way. It knows nothing of LUNA or the page.
-- `src/engine/placement.ts`: decides which slots new plugins go in. `src/engine/tracks.ts`: the examples for a track.
+- `src/engine/placement.ts`: decides which slots new plugins go in. `src/engine/tracks.ts`: the examples for a track. `src/engine/presets.ts`: which presets fit a step.
 - `src/luna.ts`: reads the plugins LUNA offers for the selected channel, and inserts and swaps the picks.
 - `src/channel.ts`: reads what is on the channel already, and on the buses it sends to.
 - `src/memory.ts`: remembers the plugins the user swaps in.

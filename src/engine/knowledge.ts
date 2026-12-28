@@ -25,7 +25,15 @@ export interface Recipe { title: string; words: string[]; leads: string[]; isFor
 /** For a track with one of these words in its name; the first that fits wins, so "bass drum" comes before "bass". */
 export interface TrackHint { words: string[]; examples: string[] }
 
+/** How presets for a chain's source are named and tagged. */
+export interface PresetSource {
+  chains: string[]; words: string[]; tags: string[];
+  /** Words that make a preset fit better, or less well. */
+  better: string[]; worse: string[];
+}
+
 interface Raw {
+  presetSources: PresetSource[];
   trackHints: TrackHint[];
   hardware: { name: string; match: string[]; categories?: Category[]; character?: Character[]; goodFor?: string[]; unit?: boolean }[];
   plugins: { vendor?: string; names?: string[]; categories?: Category[]; character?: Character[]; emulates?: string[]; goodFor?: string[] }[];
@@ -43,7 +51,7 @@ export const entries: Entry[] = raw.plugins.map((p) => ({
   vendor: p.vendor, names: (p.names ?? []).map(nameWords), categories: p.categories ?? [],
   character: p.character ?? [], emulates: p.emulates ?? [], goodFor: p.goodFor ?? [],
 }));
-export const { trackHints } = raw;
+export const { trackHints, presetSources } = raw;
 export const problems: Problem[] = raw.problems.map((p) => ({
   words: p.words, category: p.category, prefer: p.prefer ?? [], isExact: p.exact ?? false, job: p.job,
 }));
