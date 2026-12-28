@@ -2,7 +2,7 @@
 
 Describe a sound, a problem or a whole chain in plain words. PluginFinder picks the right plugins from the ones you own and inserts them on your track or bus.
 
-![PluginFinder showing a vocal chain](screenshot.png)
+![PluginFinder in LUNA, showing a vocal chain with presets for the LA-2A and the ATR-102](screenshot.png)
 
 ## Features
 
@@ -28,7 +28,7 @@ Questions are understood in English only.
 
 1. Select a track or bus.
 2. Type what you need and press Return, or click an example. The examples suit the track, going by its name or the instrument LUNA detects.
-3. For a chain, use **‹ ›** to try another plugin for a step, and untick the steps you don't want. A step marked **Already there** starts unticked; tick it to add it anyway.
+3. For a chain, use **‹ ›** to try another plugin for a step, and untick the steps you don't want. If a step shows a **Preset**, you can choose another one or the default settings. A step marked **Already there** starts unticked; tick it to add it anyway.
 4. Click the yellow **Insert** button for the ticked steps. If the answer is a list of plugins instead, click **Insert** next to the one you want.
 5. Press play, then use **‹ ›** to swap a plugin in place, or use the icons next to it to bypass or open it. Click **Done** to go back.
 
