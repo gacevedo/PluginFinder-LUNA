@@ -16,7 +16,7 @@ describe('presets for a step', () => {
   it.each<[string, string[], string | undefined]>([
     ['Vocal chain', ['Bass Squeeze', 'Background Vocals', 'Lead Vocal', 'Snare Snap'], 'Lead Vocal'],
     ['Vocal chain', ['Belting Vocal', 'Smooth Vocal'], 'Smooth Vocal'],
-    ['Vocal chain', ['Background Vocals'], undefined],
+    ['Vocal chain', ['Background Vocals', 'Tight BG Vocal Plate'], undefined],
     ['Backing vocal chain', ['Lead Vocal', 'BG Vox', 'Background Vocals'], 'Background Vocals'],
     ['Vocal chain', ['Vocal Megaphone', 'Vocal Destructo', 'Default'], undefined],
     ['Kick chain', ['Drum Bus', 'Kick Drum', 'Snare'], 'Kick Drum'],

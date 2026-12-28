@@ -13,6 +13,14 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
   const made: { tracks: string[]; buses: Channel[] } = { tracks: [], buses: [] };
   const notes: string[] = [];
   const loaded = (c: Channel) => c.effectSlots.map((s) => s.pluginId.value || null).filter(Boolean);
+  /** Undoes as often as the panel would say, which has to end right where it began. */
+  const undoAll = async (steps: number, from: string): Promise<void> => {
+    await new Promise((r) => setTimeout(r, 600));
+    for (let i = 0; i < steps; i++) await session.undo();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(await lastStep()).toBe(from);
+  };
+  const lastStep = async (): Promise<string> => ((await luna.raw.get(`/sessions/${session.uid}/undo_uid`)) as { value: string }).value;
   /** Starts counting undo steps. By id: LUNA keeps the last 64, so their number stops growing. */
   const stepsFrom = (): (() => Promise<string[]>) => {
     const before = new Set(session.undoHistory.items.map((e) => e.id));
@@ -31,7 +39,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
   });
   afterAll(async () => {
     if (notes.length) console.log(notes.join('\n'));
-    if (made.tracks.length) await session.deleteTracks(made.tracks);
+    for (const id of made.tracks) if (session.tracks.byId(id)) await session.deleteTracks([id]);
     for (const bus of made.buses) if (session.buses.byId(bus.id)) await (bus as Luna.Bus).delete();
     await luna.close();
   });
@@ -93,7 +101,8 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     const to = step(swapOptions(placed), from, 1);
     await new Promise((r) => setTimeout(r, 600));
     const steps = stepsFrom();
-    await swap(session, placed, to);
+    const { undoSteps } = await swap(session, placed, to);
+    expect(undoSteps).toBe(1);
     expect(loaded(track!)).toEqual(items.map((i, n) => (n === at ? to.id : i.plugin.id)));
     expect(await steps()).toEqual([`Swap ${from.name} for ${to.name}`]);
     await session.undo();
@@ -121,7 +130,7 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     await expect(insert(luna, session, track!, [{ plugin: eq }], 'x')).rejects.toThrow('no effect slots are free');
   });
 
-  it('starts plugins with a preset, in the same undo step, also when swapped', async () => {
+  it('starts plugins with a preset, which survives a swap that is undone and a move', async () => {
     const [track] = await session.newTrack({ name: 'PF test preset', stemFormat: 'stereo' });
     made.tracks.push(track!.id);
     const { plugins } = await readCatalog(luna, session, track, false);
@@ -130,22 +139,44 @@ describe.skipIf(process.env.UA_LIVE !== '1')('PluginFinder in a running LUNA', {
     console.log('presets', presets.map((p) => p.name).join(', '));
     const { placed, undoSteps } = await insert(luna, session, track!, [{ plugin: options[0]!, category: 'compressor', preset: presets[0] }], 'Insert');
     const item = { ...placed[0]!, options, category: 'compressor' as const };
-    expect([item.slot.presetName.value, undoSteps]).toEqual([presets[0]!.name, 1]);
-    await swap(session, item, options[1]!, presets[1]);
-    expect(item.slot.presetName.value).toBe(presets[1]!.name);
-    await session.undo();
-    await Luna.settle(() => item.slot.presetName.value === presets[0]!.name, 'undo brings the preset back too');
+    const { slot } = item;
+    await Luna.settle(() => slot.presetName.value === presets[0]!.name, 'the preset is in');
+    expect(undoSteps).toBe(2);
+    await new Promise((r) => setTimeout(r, 1000));
+    const settings = async (of: Luna.Effect) => {
+      await of.controls.load();
+      return of.params.map((p) => `${p.name.value} ${p.normalized.value?.toFixed(3)}`);
+    };
+    const before = await settings(slot);
+    // LUNA lost these with presets that were loaded along with the plugin.
+    const start = await lastStep();
+    const swapped = await swap(session, item, options[1]!, presets[1]);
+    await Luna.settle(() => slot.presetName.value === presets[1]!.name, 'the preset is in');
+    await undoAll(swapped.undoSteps, start);
+    await Luna.settle(() => slot.presetName.value === presets[0]!.name, 'undo brings the preset back too');
+    await new Promise((r) => setTimeout(r, 2000));
+    expect(await settings(slot)).toEqual(before);
+    const eq = plugins.find((p) => p.name === 'Pro-Q 4') ?? plugins.find((p) => p.categories[0] === 'eq')!;
+    const { moved } = await insert(luna, session, track!, [{ plugin: eq, category: 'eq' }], 'Insert');
+    await new Promise((r) => setTimeout(r, 2000));
+    expect(await settings(moved.get(slot)!)).toEqual(before);
   });
 
   it('leaves the dry sound in when a reverb goes on the track itself', async () => {
     const [track] = await session.newTrack({ name: 'PF test dry', stemFormat: 'stereo' });
     made.tracks.push(track!.id);
     const { plugins } = await readCatalog(luna, session, track, false);
-    const plate = plugins.find((p) => p.name === 'Pure Plate Reverb')!; // starts with Wet Solo on
-    const { placed, undoSteps } = await insert(luna, session, track!, [{ plugin: plate, category: 'reverb' }], 'Insert reverb');
+    const plate = plugins.find((p) => p.name === 'Pure Plate Reverb')!; // starts with Wet Solo on, and so do its presets
+    const preset = suggestedPreset(fittingPresets(await readPresets(luna, plate.id), 'Vocal chain', 'reverb'))!;
+    await new Promise((r) => setTimeout(r, 600));
+    const start = await lastStep();
+    const { placed, undoSteps } = await insert(luna, session, track!, [{ plugin: plate, category: 'reverb', preset }], 'Insert reverb');
     const { slot } = placed[0]!;
+    await Luna.settle(() => slot.presetName.value === preset.name, 'the preset is in');
+    await new Promise((r) => setTimeout(r, 2000));
     expect(slot.params[wetSwitch(slot.params.map((p) => ({ name: p.name.value })))]!.normalized.value).toBe(0);
-    for (let i = 0; i < undoSteps; i++) await session.undo();
+    console.log('presets', preset.name, 'undo steps', undoSteps);
+    await undoAll(undoSteps, start);
     await Luna.settle(() => loaded(track!).length === 0, 'undo takes it out');
   });
 

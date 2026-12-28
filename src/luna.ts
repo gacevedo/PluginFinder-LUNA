@@ -176,7 +176,7 @@ export interface Insertion {
 /**
  * Inserts plugins where they belong among those on the channel, moving some to make room, and puts
  * those for a send on a bus: the one that has that plugin already, or a new one. One undo step, and
- * a second one if a reverb or delay had to be set to its wet sound only, or not to be.
+ * a second one if presets were loaded or a reverb or delay had to be set to its wet sound only, or not to be.
  */
 export async function insert(luna: Luna.Client, session: Luna.Session, channel: Channel, additions: Addition[], name: string): Promise<Insertion> {
   await loadMix(session, channel);
@@ -199,7 +199,7 @@ export async function insert(luna: Luna.Client, session: Luna.Session, channel: 
 
   const busUids = new Map<Addition, string>();
   const base = `/sessions/${session.uid}`;
-  const loads: Load[] = inline.map((a, i) => ({ plugin: a.plugin, preset: a.preset, slot: slots[plan.added[i]!]! }));
+  const loads: Load[] = inline.map((a, i) => ({ plugin: a.plugin, slot: slots[plan.added[i]!]! }));
   // Everything here is sent without waiting for LUNA to show it: it does so after the last one.
   const prepare = async (): Promise<void> => {
     for (const [from, to] of plan.moves) {
@@ -215,7 +215,7 @@ export async function insert(luna: Luna.Client, session: Luna.Session, channel: 
         bus = made.uid;
         await luna.raw.post(`${base}/set_inserts`, {
           session_uid: session.uid, channel_uid: bus,
-          inserts: [{ insert_type: 'effect_0', plugin_id: addition.plugin.id, plugin_name: luna.plugins.byId(addition.plugin.id)?.name.value ?? addition.plugin.name, ...(addition.preset && { preset_uid: addition.preset.uid, preset_name: addition.preset.name }) }],
+          inserts: [{ insert_type: 'effect_0', plugin_id: addition.plugin.id, plugin_name: luna.plugins.byId(addition.plugin.id)?.name.value ?? addition.plugin.name }],
         });
       }
       busUids.set(addition, bus);
@@ -246,9 +246,8 @@ export async function insert(luna: Luna.Client, session: Luna.Session, channel: 
   });
   // Whether a plugin is bypassed is known only once its controls are read.
   await Promise.all(placed.map((p) => p.slot.controls.load()));
-  const spaces = placed.flatMap((p, i) => (isSpace(categoryOf(additions[i]!)) && !p.isShared ? [{ slot: p.slot, plugin: additions[i]!.plugin, isOnSend: p.isOnSend === true }] : []));
-  const { notWet, isChanged } = await setWet(session, spaces);
-  return { placed, moved: new Map(plan.moves.map(([a, b]) => [slots[a]!, slots[b]!])), notWet, undoSteps: isChanged ? 2 : 1 };
+  const own = placed.flatMap((p, i) => (p.isShared ? [] : [{ ...additions[i]!, slot: p.slot }]));
+  return { placed, moved: new Map(plan.moves.map(([a, b]) => [slots[a]!, slots[b]!])), ...(await finish(session, own)) };
 }
 
 const freeName = (name: string, taken: ReadonlySet<string | undefined>): string => {
@@ -268,30 +267,61 @@ export function wetControl(params: Param[]): number {
   return at >= 0 ? at : plainNames(params).findIndex((n) => /^((dry|wet)\s*\/?\s*(wet|dry)( mix)?|wet mix|(reverb |delay )?mix)$/i.test(n));
 }
 
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** How long a preset's settings can take to arrive, in ms. */
+const PRESET_TIME = 800;
+
+interface Finish { slot: Luna.Effect; plugin: Plugin; category?: Category; preset?: Preset; isOnSend?: boolean }
 /**
- * On a send, a reverb or delay plays along with the dry channel, so its own dry sound has to go.
- * On the channel itself it has to stay: UA's reverbs start with Wet Solo on, which would mute the track's own sound.
+ * What can be done only once the plugins are in, as one undo step of its own, or two when a reverb or delay has a preset.
+ *
+ * Presets: LUNA 3.1.4 can load one along with its plugin, but then loses the plugin's settings
+ * when the plugin is moved, or replaced and brought back by undo.
+ *
+ * Wet and dry: on a send, a reverb or delay plays along with the dry channel, so its own dry sound
+ * has to go. On the channel itself it has to stay: UA's reverbs start with Wet Solo on, which would
+ * mute the track's own sound.
  */
-async function setWet(session: Luna.Session, plugins: { slot: Luna.Effect; plugin: Plugin; isOnSend: boolean }[]): Promise<{ notWet: Plugin[]; isChanged: boolean }> {
-  const notWet: Plugin[] = [];
-  const changes: { control: Luna.Control; value: number }[] = [];
-  for (const { slot, plugin, isOnSend } of plugins) {
+async function finish(session: Luna.Session, plugins: Finish[]): Promise<{ notWet: Plugin[]; undoSteps: number }> {
+  /** The control to set for a plugin, and to what. Undefined when it is right already or there is none. */
+  const changeFor = ({ slot, isOnSend = false }: Finish): { control: Luna.Control; value: number } | undefined => {
     const { params } = slot;
-    const names = params.map((p) => ({ name: p.name.value }));
-    const control = params[isOnSend ? wetControl(names) : wetSwitch(names)];
+    const control = params[(isOnSend ? wetControl : wetSwitch)(params.map((p) => ({ name: p.name.value })))];
     const value = isOnSend ? 1 : 0;
-    if (control && control.normalized.value !== value) changes.push({ control, value });
-    else if (!control && isOnSend) notWet.push(plugin);
-  }
-  if (changes.length) {
-    await session.transaction('Set wet and dry', async () => {
-      for (const { control, value } of changes) await control.normalized.set(value);
+    return control && control.normalized.value !== value ? { control, value } : undefined;
+  };
+  const hasNoWet = ({ slot, isOnSend }: Finish): boolean => isOnSend === true && !slot.params[wetControl(slot.params.map((p) => ({ name: p.name.value })))];
+  const set = async (some: Finish[]): Promise<void> => {
+    for (const change of some.map(changeFor)) if (change) await change.control.normalized.set(change.value);
+  };
+  const spaces = plugins.filter(({ plugin, category }) => isSpace(categoryOf({ plugin, category })));
+  const withPreset = plugins.filter((p) => p.preset);
+  const plain = spaces.filter((p) => !p.preset);
+  const later = spaces.filter((p) => p.preset);
+  const notWet = spaces.filter(hasNoWet).map((p) => p.plugin);
+  let undoSteps = 1;
+  if (withPreset.length || plain.some(changeFor)) {
+    await session.transaction(withPreset.length ? 'Load presets' : 'Set wet and dry', async () => {
+      for (const { slot, preset } of withPreset) {
+        // The plugin works without; the panel shows which preset it has.
+        await slot.loadPreset(preset!.uid).catch((e: unknown) => console.error(e));
+      }
+      await set(plain);
     });
+    undoSteps++;
   }
-  return { notWet, isChanged: changes.length > 0 };
+  if (!later.length) return { notWet, undoSteps };
+  // LUNA puts a preset's settings in when its transaction ends, over anything set in there.
+  await pause(PRESET_TIME);
+  await Promise.all(later.map(({ slot }) => slot.controls.reload()));
+  if (later.some(changeFor)) {
+    await session.transaction('Set wet and dry', () => set(later));
+    undoSteps++;
+  }
+  return { notWet, undoSteps };
 }
 
-interface Load { plugin: Plugin; slot: Luna.Effect; preset?: Preset }
+interface Load { plugin: Plugin; slot: Luna.Effect }
 
 /**
  * Loads each plugin into its slot, in place of what is there, as one undo step along with what
@@ -301,7 +331,7 @@ async function load(session: Luna.Session, loads: Load[], name: string, prepare?
   await session.transaction(name, async () => {
     await prepare?.();
     // Without waiting: when a plugin doesn't load, setPlugin would empty the slot in a step of its own.
-    for (const { slot, plugin, preset } of loads) await slot.setPlugin(plugin.id, { wait: false, ...(preset && { presetUid: preset.uid, presetName: preset.name }) });
+    for (const { slot, plugin } of loads) await slot.setPlugin(plugin.id, { wait: false });
   });
   const all = [...loads, ...((await more?.()) ?? [])];
   await Promise.all(all.map(({ slot, plugin }) => slot.waitForPlugin(30_000, plugin.id)));
@@ -367,22 +397,21 @@ export function swapDelay(slot: Luna.Effect, ids: string[], now = Date.now()): n
   return Math.max(0, last + 2500 - now);
 }
 
-/** Replaces a placed plugin, as one undo step. */
+/** Replaces a placed plugin, as one or two undo steps, as for {@link insert}. */
 export async function swap(session: Luna.Session, placed: Placed, to: Plugin, preset?: Preset): Promise<{ isWet: boolean; undoSteps: number }> {
   const before = pluginIn(placed);
   const delay = before ? swapDelay(placed.slot, [before.id, to.id]) : 0;
-  if (delay) await new Promise((r) => setTimeout(r, delay));
+  if (delay) await pause(delay);
   const from = pluginIn(placed); // the user may have changed it meanwhile
   if (!from) throw new InsertProblem('That slot has changed in LUNA, so nothing was replaced.');
   let broken;
   try {
-    [broken] = await load(session, [{ plugin: to, slot: placed.slot, preset }], `Swap ${from.name} for ${to.name}`);
+    [broken] = await load(session, [{ plugin: to, slot: placed.slot }], `Swap ${from.name} for ${to.name}`);
   } finally {
     lastSwaps.set(placed.slot, Date.now());
   }
   if (broken) throw new InsertProblem(`LUNA couldn’t load ${to.name} (${broken.code}). Undo brings back ${from.name}, or try another.`);
-  if (!isSpace(categoryOf({ plugin: to, category: placed.category }))) return { isWet: true, undoSteps: 1 };
   await placed.slot.controls.load();
-  const { notWet, isChanged } = await setWet(session, [{ slot: placed.slot, plugin: to, isOnSend: placed.isOnSend === true }]);
-  return { isWet: !notWet.length, undoSteps: isChanged ? 2 : 1 };
+  const { notWet, undoSteps } = await finish(session, [{ slot: placed.slot, plugin: to, category: placed.category, preset, isOnSend: placed.isOnSend }]);
+  return { isWet: !notWet.length, undoSteps };
 }

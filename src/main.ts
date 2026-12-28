@@ -174,7 +174,7 @@ function insertItems(items: Item[], title?: string): void {
   });
 }
 
-const undoText = (steps: number, does: string): string => (steps === 1 ? `${UNDO_KEYS} ${does}.` : `${UNDO_KEYS} twice ${does}.`);
+const undoText = (steps: number, does: string): string => `${UNDO_KEYS}${['', ' twice', ' three times'][steps - 1]} ${does}.`;
 const wetText = (plugins: Plugin[]): string => (plugins.length ? ` Set ${plugins.map((p) => p.name).join(' and ')} to 100% wet: it has no mix control I recognize.` : '');
 const sendText = (items: Placed[], notWet: Plugin[]): string => (items.some((i) => i.isNewSend) ? ` The send is at ${String(SEND_LEVEL).replace('-', '−')} dB.` : '') + wetText(notWet);
 
